@@ -3,6 +3,7 @@ import flixel.FlxSprite;
 import funkin.backend.ModState;
 import funkin.backend.MusicBeatState;
 import openfl.display.BitmapData;
+import openfl.system.Capabilities;
 
 var redirectCover:FlxSprite = null;
 var redirectQueued:Bool = false;
@@ -22,7 +23,6 @@ function postCreate()
             member.visible = false;
         }
     }
-
     redirectQueued = true;
 }
 

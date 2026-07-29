@@ -6,6 +6,7 @@ import flixel.util.FlxColor;
 import flixel.text.FlxText.FlxTextAlign;
 import flixel.addons.display.FlxBackdrop;
 import funkin.backend.paths.Paths;
+import openfl.display.BitmapData;
 import flixel.sound.FlxSound;
 import flixel.math.FlxRect;
 import flixel.util.FlxTimer;
@@ -18,16 +19,21 @@ import flixel.tweens.FlxTween;
 import flixel.tweens.FlxEase;
 import flixel.graphics.frames.FlxAtlasFrames;
 import funkin.backend.MusicBeatTransition;
+import funkin.backend.system.framerate.Framerate;
+import funkin.backend.shaders.FunkinShader;
 import hscript.Parser;
 import hscript.Interp;
+import openfl.system.Capabilities;
 
 final DIRECTION_KEY:String = "__modlauncher_transition_direction__";
 final MODLAUNCHER_TRANSITION_SCRIPT:String = 'data/transitions/transition.hx';
 final DEFAULT_TRANSITION_SCRIPT_KEY:String = "__modlauncher_default_transition_script__";
-final ADDON_DIRECTORY:String = "addons/Modlauncher-dev";
-var mods:Array<String>;
-var selection:Int = 0;
+final ADDON_DIRECTORY:String = "addons/Modlauncher";
+final DEFAULT_BG_SCRIPT_PATH:String = 'data/scripts/default_bg.hxs';
+public static var mods:Array<String>;
+public static var selection:Int = 0;
 var menuMusic:FlxSound;
+var currentBgScript:Dynamic = null;
 var entryTransitionBg:FlxSprite = null;
 var entryTransitionCover:FlxSprite = null;
 var entryTransitionTween:FlxTween = null;
@@ -42,7 +48,10 @@ var middleBar:FlxSprite;
 var modBgOverlay:FlxSprite;
 var modBgAnim:FlxSprite;
 var modBgIntroAnim:FlxSprite;
-var instructionsText:FlxText;
+var selectorLeft:FlxSprite;
+var selectorRight:FlxSprite;
+var infoText:FlxText;
+var escapeText:FlxText;
 var modlauncherText:FlxText;
 var modNameText:FlxText;
 var modIcon:FlxSprite;
@@ -62,8 +71,18 @@ var originalIconScaleX:Float = 1;
 var originalIconScaleY:Float = 1;
 var safetyTimer:FlxTimer = null;
 
+var savedResolution:String = null;
+var savedWindowMode:String = null;
+var savedFullscreen:Bool = false;
+
 function create() {
+    Framerate.fpsCounter.visible = false;
+    Framerate.memoryCounter.visible = false;
+    Framerate.codenameBuildField.visible = false;
+    Framerate.instance.visible = false;
+    Framerate.visible = false;
     FlxG.camera.bgColor = FlxColor.BLACK;
+    FlxG.mouse.visible = true;
     mods = ModsFolder.getModsList();
     mods.push(null);
 
@@ -120,9 +139,28 @@ function create() {
     modNameText.setFormat(Paths.font("jetbrains.ttf"), 27, FlxColor.BLACK, FlxTextAlign.CENTER);
     add(modNameText);
 
-    instructionsText = new FlxText(0, modNameText.y + 80, FlxG.width, "LEFT / RIGHT to navigation  |  ENTER to select  |  ~ for mod info  |  ESC to exit");
-    instructionsText.setFormat(Paths.font("badpiggiesglowing.ttf"), 18, FlxColor.BLACK, FlxTextAlign.CENTER);
-    add(instructionsText);
+    selectorLeft = new FlxSprite(20, 0).loadGraphic(Paths.image("selectorLEFT"));
+    selectorLeft.scale.set(0.2, 0.2);
+    selectorLeft.updateHitbox();
+    selectorLeft.y = (FlxG.height - selectorLeft.height) * 0.5;
+    selectorLeft.alpha = 0.85;
+    add(selectorLeft);
+
+    selectorRight = new FlxSprite(0, 0).loadGraphic(Paths.image("selectorRIGHT"));
+    selectorRight.scale.set(0.2, 0.2);
+    selectorRight.updateHitbox();
+    selectorRight.x = FlxG.width - selectorRight.width - 20;
+    selectorRight.y = (FlxG.height - selectorRight.height) * 0.5;
+    selectorRight.alpha = 0.85;
+    add(selectorRight);
+
+    infoText = new FlxText(FlxG.width * 0.5 - 200, modNameText.y + 65, 160, "INFO");
+    infoText.setFormat(Paths.font("badpiggiesglowing.ttf"), 24, FlxColor.BLACK, FlxTextAlign.CENTER);
+    add(infoText);
+
+    escapeText = new FlxText(FlxG.width * 0.5 + 40, modNameText.y + 65, 180, "ESCAPE");
+    escapeText.setFormat(Paths.font("badpiggiesglowing.ttf"), 24, FlxColor.BLACK, FlxTextAlign.CENTER);
+    add(escapeText);
 
     menuMusic = new FlxSound();
     menuMusic.loadEmbedded(Paths.music("mlmusic"), true, true);
@@ -147,6 +185,10 @@ function update(elapsed:Float) {
         return;
     }
 
+    if (currentBgScript != null) {
+        callBgScriptFunction(["update", "ONUPDATE"], [elapsed]);
+    }
+
     if (playingIntro && currentIntroScript != null) {
         try {
             callIntroScriptFunction(["update", "ONUPDATE"], [elapsed], true);
@@ -167,7 +209,17 @@ function update(elapsed:Float) {
     }
 
     if (!acceptingInput) return;
+    if (handlePointerInput()) return;
+    if (!FlxG.mouse.overlaps(selectorLeft)) {
+        selectorLeft.scale.set(0.2, 0.2);
+    }
+    if (!FlxG.mouse.overlaps(selectorRight)) {
+        selectorRight.scale.set(0.2, 0.2);
+    }
 
+    if (FlxG.keys.justPressed.I) {
+        openInfoSubstate();
+    }
     if (controls.RIGHT_P || FlxG.keys.justPressed.RIGHT)
         changeSelectionAnimated(1);
 
@@ -175,10 +227,51 @@ function update(elapsed:Float) {
         changeSelectionAnimated(-1);
 
     if (controls.ACCEPT || FlxG.keys.justPressed.ENTER) {
-        acceptingInput = false;
-        playEnterSound(mods[selection]);
-        playSelectAnimation(mods[selection]);
+        selectCurrentMod();
     }
+}
+
+function handlePointerInput():Bool {
+    if (!FlxG.mouse.justPressed) return false;
+
+    if (FlxG.mouse.overlaps(selectorLeft)) {
+        changeSelectionAnimated(-1);
+        selectorLeft.scale.set(0.25, 0.25);
+        return true;
+    }
+
+    if (FlxG.mouse.overlaps(selectorRight)) {
+        changeSelectionAnimated(1);
+        selectorRight.scale.set(0.25, 0.25);
+        return true;
+    }
+
+    if (FlxG.mouse.overlaps(infoText)) {
+        openInfoSubstate();
+        return true;
+    }
+
+    if (FlxG.mouse.overlaps(escapeText)) {
+        startExitToMainMenu();
+        return true;
+    }
+
+    if (FlxG.mouse.overlaps(modIcon)) {
+        selectCurrentMod();
+        return true;
+    }
+
+    return false;
+}
+
+function openInfoSubstate() {
+    openSubState(new ModSubState("InfoSubstate"));
+}
+
+function selectCurrentMod() {
+    acceptingInput = false;
+    playEnterSound(mods[selection]);
+    playSelectAnimation(mods[selection]);
 }
 
 function setIntroScriptGlobals(interp:Interp, path:String, ?modName:String) {
@@ -212,6 +305,12 @@ function setIntroScriptGlobals(interp:Interp, path:String, ?modName:String) {
         resolveAddonFile: function(relativePath:String) {
             return resolveAddonFile(relativePath);
         },
+        resolveModFile: function(relativePath:String, ?name:String) {
+            return resolveModFile(relativePath, name != null ? name : modName);
+        },
+        loadModShader: function(shaderName:String, ?name:String, ?glslVersion:String):Dynamic {
+            return loadModShader(shaderName, name != null ? name : modName, glslVersion);
+        },
         getIntroDuration: function(minDuration:Float = 0) {
             return getIntroDuration(minDuration);
         }
@@ -220,6 +319,12 @@ function setIntroScriptGlobals(interp:Interp, path:String, ?modName:String) {
     interp.variables.set("parent", parentBridge);
     interp.variables.set("modName", modName);
     interp.variables.set("scriptPath", path);
+    interp.variables.set("resolveModFile", function(relativePath:String, ?name:String) {
+        return resolveModFile(relativePath, name != null ? name : modName);
+    });
+    interp.variables.set("loadModShader", function(shaderName:String, ?name:String, ?glslVersion:String):Dynamic {
+        return loadModShader(shaderName, name != null ? name : modName, glslVersion);
+    });
     interp.variables.set("finishIntro", function(name:String) {
         return finishIntro(name);
     });
@@ -392,6 +497,102 @@ function resolveAddonFile(relativePath:String):String {
     return candidates[0];
 }
 
+function normalizeRelativePath(relativePath:String):String {
+    var normalized = StringTools.replace(relativePath, "\\", "/");
+    while (StringTools.startsWith(normalized, "/")) {
+        normalized = normalized.substr(1);
+    }
+    return normalized;
+}
+
+function resolveModFile(relativePath:String, ?targetModName:String):String {
+    if (targetModName == null) targetModName = mods != null ? mods[selection] : null;
+    if (targetModName == null) return null;
+
+    var normalized = normalizeRelativePath(relativePath);
+    var candidates = [
+        'mods/' + targetModName + '/' + normalized,
+        './mods/' + targetModName + '/' + normalized
+    ];
+
+    for (candidate in candidates) {
+        if (FileSystem.exists(candidate)) {
+            return candidate;
+        }
+    }
+
+    return candidates[0];
+}
+
+function resolveModShaderFile(name:String, extension:String, ?targetModName:String):String {
+    var shaderName = normalizeRelativePath(name);
+    if (StringTools.endsWith(shaderName, ".frag") || StringTools.endsWith(shaderName, ".vert")) {
+        shaderName = shaderName.substr(0, shaderName.length - 5);
+    }
+    return resolveModFile("shaders/" + shaderName + "." + extension, targetModName);
+}
+
+function inlineModShaderImports(source:String, shaderDir:String, sourcePath:String, visited:Array<String>):String {
+    if (source == null) return null;
+
+    var importRegex = new EReg("#import\\s+<(.*)>", "");
+    var processed = source;
+
+    while (importRegex.match(processed)) {
+        var importName = normalizeRelativePath(importRegex.matched(1));
+        var importPath = shaderDir + "/" + importName;
+        var replacement = "";
+
+        if (visited.indexOf(importPath) >= 0) {
+            trace('[Modlauncher] shader import cycle skipped: ' + importPath);
+        } else if (FileSystem.exists(importPath)) {
+            visited.push(importPath);
+            replacement = inlineModShaderImports(File.getContent(importPath), shaderDir, importPath, visited);
+        } else {
+            trace('[Modlauncher] shader import not found (' + sourcePath + '): ' + importPath);
+        }
+
+        processed = StringTools.replace(processed, importRegex.matched(0), replacement);
+    }
+
+    return processed;
+}
+
+function readModShaderSource(path:String, shaderDir:String, visited:Array<String>):String {
+    if (path == null || !FileSystem.exists(path)) return null;
+    if (visited.indexOf(path) < 0) visited.push(path);
+    return inlineModShaderImports(File.getContent(path), shaderDir, path, visited);
+}
+
+function loadModShader(name:String, ?targetModName:String, ?glslVersion:String):Dynamic {
+    if (targetModName == null) targetModName = mods != null ? mods[selection] : null;
+    if (targetModName == null) {
+        trace('[Modlauncher] shader "' + name + '" has no mod context');
+        return null;
+    }
+
+    var fragPath = resolveModShaderFile(name, "frag", targetModName);
+    var vertPath = resolveModShaderFile(name, "vert", targetModName);
+    var hasFrag = fragPath != null && FileSystem.exists(fragPath);
+    var hasVert = vertPath != null && FileSystem.exists(vertPath);
+
+    if (!hasFrag && !hasVert) {
+        trace('[Modlauncher] shader "' + name + '" not found in mods/' + targetModName + '/shaders');
+        return null;
+    }
+
+    var shaderDir = 'mods/' + targetModName + '/shaders';
+    var fragCode = hasFrag ? readModShaderSource(fragPath, shaderDir, []) : null;
+    var vertCode = hasVert ? readModShaderSource(vertPath, shaderDir, []) : null;
+    var shader = new FunkinShader(fragCode, vertCode, glslVersion);
+
+    shader.fileName = name;
+    shader.fragFileName = hasFrag ? fragPath : "";
+    shader.vertFileName = hasVert ? vertPath : "";
+
+    return shader;
+}
+
 function startEntryTransitionIfNeeded() {
     if (getTransitionDirection() >= 0) {
         clearTransitionDirection();
@@ -496,7 +697,35 @@ function startExitToMainMenu() {
 
 function finishExitToMainMenu() {
     if (!exitingToMainMenu) return;
+    applyResolution(prevWidth, prevHeight);
     FlxG.switchState(new MainMenuState());
+}
+
+function applyResolution(w:Int, h:Int):Void {
+    var resolutionString:String = w + "x" + h;
+
+    FlxG.save.data.screenResolution = resolutionString;
+    FlxG.save.data.lastWindowedResolution = resolutionString;
+
+    if (FlxG.save.data.windowMode == null || FlxG.save.data.windowMode == "fullscreen") {
+        FlxG.save.data.windowMode = "windowed";
+        FlxG.save.data.fullscreen = false;
+    }
+
+    try {
+        window.fullscreen = false;
+        window.borderless = false;
+        window.resize(w, h);
+        window.x = Std.int((Capabilities.screenResolutionX - w) / 2);
+        window.y = Std.int((Capabilities.screenResolutionY - h) / 2);
+    } catch (e:Dynamic) {
+        trace('[ModSwitchMenu] Failed to apply resolution: ' + e);
+    }
+
+    FlxG.initialWidth = w;
+    FlxG.initialHeight = h;
+
+    FlxG.save.flush();
 }
 
 function buildTransitionScreenshot(bitmap:BitmapData):FlxSprite {
@@ -562,11 +791,17 @@ function fadeMenuForegroundForIntro() {
     var ease = FlxEase.cubeOut;
 
     FlxTween.cancelTweensOf(modlauncherText);
-    FlxTween.cancelTweensOf(instructionsText);
+    FlxTween.cancelTweensOf(selectorLeft);
+    FlxTween.cancelTweensOf(selectorRight);
+    FlxTween.cancelTweensOf(infoText);
+    FlxTween.cancelTweensOf(escapeText);
     FlxTween.cancelTweensOf(modNameText);
     FlxTween.cancelTweensOf(modIcon);
     FlxTween.tween(modlauncherText, { alpha: 0 }, tweenTime, { ease: ease });
-    FlxTween.tween(instructionsText, { alpha: 0 }, tweenTime, { ease: ease });
+    FlxTween.tween(selectorLeft, { alpha: 0 }, tweenTime, { ease: ease });
+    FlxTween.tween(selectorRight, { alpha: 0 }, tweenTime, { ease: ease });
+    FlxTween.tween(infoText, { alpha: 0 }, tweenTime, { ease: ease });
+    FlxTween.tween(escapeText, { alpha: 0 }, tweenTime, { ease: ease });
     FlxTween.tween(modNameText, { alpha: 0 }, tweenTime, { ease: ease });
     FlxTween.tween(modIcon, { alpha: 0 }, tweenTime, { ease: ease });
 
@@ -694,6 +929,12 @@ function finishIntro(modName:String) {
 
     new FlxTimer().start(0.05, function(_) {
         trace('[Modlauncher] switching mod: ' + modName);
+        Framerate.fpsCounter.visible = false;
+        Framerate.memoryCounter.visible = false;
+        Framerate.codenameBuildField.visible = false;
+        Framerate.instance.visible = false;
+        Framerate.visible = false;
+        Framerate.codenameBuildField.text = '';
         ModsFolder.switchMod(modName);
         resetIntroState();
     });
@@ -731,7 +972,10 @@ function cancelIntro() {
     FlxTween.cancelTweensOf(middleBar);
     FlxTween.cancelTweensOf(modBgShadow);
     FlxTween.cancelTweensOf(modlauncherText);
-    FlxTween.cancelTweensOf(instructionsText);
+    FlxTween.cancelTweensOf(selectorLeft);
+    FlxTween.cancelTweensOf(selectorRight);
+    FlxTween.cancelTweensOf(infoText);
+    FlxTween.cancelTweensOf(escapeText);
     FlxTween.cancelTweensOf(modNameText);
     FlxTween.cancelTweensOf(modBgOverlay);
     FlxTween.cancelTweensOf(modIcon);
@@ -758,7 +1002,10 @@ function cancelIntro() {
     FlxTween.tween(middleBar, { alpha: 1 }, tweenTime, { ease: ease });
     FlxTween.tween(modBgShadow, { alpha: 0.1 }, tweenTime, { ease: ease });
     FlxTween.tween(modlauncherText, { alpha: 1 }, tweenTime, { ease: ease });
-    FlxTween.tween(instructionsText, { alpha: 1 }, tweenTime, { ease: ease });
+    FlxTween.tween(selectorLeft, { alpha: 0.85 }, tweenTime, { ease: ease });
+    FlxTween.tween(selectorRight, { alpha: 0.85 }, tweenTime, { ease: ease });
+    FlxTween.tween(infoText, { alpha: 1 }, tweenTime, { ease: ease });
+    FlxTween.tween(escapeText, { alpha: 1 }, tweenTime, { ease: ease });
     FlxTween.tween(modNameText, { alpha: 1 }, tweenTime, { ease: ease });
     FlxTween.tween(modIcon, { alpha: 1 }, tweenTime, { ease: ease });
     FlxTween.tween(modBgOverlay, { alpha: 1 }, tweenTime, { ease: ease });
@@ -951,7 +1198,159 @@ function loadModIcon(modName:String) {
     originalIconScaleY = modIcon.scale.y;
 }
 
+function createBgScript(path:String, ?modName:String):Dynamic {
+    if (!FileSystem.exists(path)) return null;
+
+    var parser = new Parser();
+    parser.allowJSON = true;
+    parser.allowMetadata = true;
+    parser.allowTypes = true;
+
+    var interp = new Interp();
+    setBgScriptGlobals(interp, path, modName);
+
+    var scriptContent = File.getContent(path);
+    var expr = parser.parseString(scriptContent, path);
+
+    interp.execute(expr);
+
+    return {
+        path: path,
+        parser: parser,
+        interp: interp,
+        expr: expr
+    };
+}
+
+function setBgScriptGlobals(interp:Interp, path:String, ?modName:String) {
+    var overlayBounds = getIntroOverlayBounds();
+    var parentBridge = {
+        modName: modName,
+        state: this,
+        overlayBounds: overlayBounds,
+        middleBar: middleBar,
+        modBgOverlay: modBgOverlay,
+        modBgAnim: modBgAnim,
+        add: function(object:Dynamic) {
+            return add(object);
+        },
+        insert: function(position:Int, object:Dynamic) {
+            return insert(position, object);
+        },
+        insertBehindOverlay: function(object:Dynamic) {
+            return insertBehindOverlay(object);
+        },
+        remove: function(object:Dynamic, splice:Bool) {
+            return remove(object, splice);
+        },
+        resolveAddonFile: function(relativePath:String) {
+            return resolveAddonFile(relativePath);
+        },
+        resolveModFile: function(relativePath:String, ?name:String) {
+            return resolveModFile(relativePath, name != null ? name : modName);
+        },
+        loadModShader: function(shaderName:String, ?name:String, ?glslVersion:String):Dynamic {
+            return loadModShader(shaderName, name != null ? name : modName, glslVersion);
+        },
+        setupBgSprite: function(sprite:FlxSprite) {
+            return setupBgSprite(sprite);
+        },
+        clearAnimatedBgSprite: function(sprite:FlxSprite) {
+            return clearAnimatedBgSprite(sprite);
+        },
+        loadAnimatedBgSprite: function(sprite:FlxSprite, basePaths:Array<String>):Bool {
+            return loadAnimatedBgSprite(sprite, basePaths);
+        }
+    };
+
+    interp.variables.set("parent", parentBridge);
+    interp.variables.set("modName", modName);
+    interp.variables.set("scriptPath", path);
+    interp.variables.set("resolveModFile", function(relativePath:String, ?name:String) {
+        return resolveModFile(relativePath, name != null ? name : modName);
+    });
+    interp.variables.set("loadModShader", function(shaderName:String, ?name:String, ?glslVersion:String):Dynamic {
+        return loadModShader(shaderName, name != null ? name : modName, glslVersion);
+    });
+    interp.variables.set("FlxG", FlxG);
+    interp.variables.set("FlxSprite", FlxSprite);
+    interp.variables.set("FlxColor", FlxColor);
+    interp.variables.set("FlxTween", FlxTween);
+    interp.variables.set("FlxEase", FlxEase);
+    interp.variables.set("FlxTimer", FlxTimer);
+    interp.variables.set("Paths", Paths);
+    interp.variables.set("FileSystem", FileSystem);
+    interp.variables.set("File", File);
+    interp.variables.set("BitmapData", BitmapData);
+    interp.variables.set("Sound", Sound);
+    interp.variables.set("sys", {
+        FileSystem: FileSystem,
+        io: { File: File }
+    });
+    interp.variables.set("openfl", {
+        display: { BitmapData: BitmapData },
+        media: { Sound: Sound }
+    });
+    interp.variables.set("StringTools", StringTools);
+    interp.variables.set("Math", Math);
+    interp.variables.set("Std", Std);
+    interp.variables.set("Reflect", Reflect);
+}
+
+function loadBgScript(path:String, ?modName:String) {
+    if (!FileSystem.exists(path)) return null;
+
+    try {
+        var script = createBgScript(path, modName);
+        trace('[Modlauncher] loaded bg script: ' + path);
+        return script;
+    } catch(e:Dynamic) {
+        trace('[Modlauncher] bg script error (' + path + '): ' + e);
+        return null;
+    }
+}
+
+function hasBgScriptFunction(name:String):Bool {
+    if (currentBgScript == null || currentBgScript.interp == null) return false;
+    var value = currentBgScript.interp.variables.get(name);
+    return value != null && Reflect.isFunction(value);
+}
+
+function callBgScriptFunction(names:Array<String>, ?parameters:Array<Dynamic>, rethrowErrors:Bool = false):Bool {
+    if (currentBgScript == null || currentBgScript.interp == null) return false;
+
+    if (parameters == null) parameters = [];
+
+    for (name in names) {
+        var func = currentBgScript.interp.variables.get(name);
+        if (func != null && Reflect.isFunction(func)) {
+            try {
+                Reflect.callMethod(null, func, parameters);
+                return true;
+            } catch (e:Dynamic) {
+                trace('[Modlauncher] bg script call failed (' + currentBgScript.path + ' -> ' + name + '): ' + e);
+                if (rethrowErrors) throw e;
+                return false;
+            }
+        }
+    }
+    return false;
+}
+
+function cleanupBgScript() {
+    if (currentBgScript != null) {
+        if (hasBgScriptFunction('destroy')) {
+            try { callBgScriptFunction(['destroy']); } catch (e:Dynamic) { trace('[Modlauncher] bg destroy error: ' + e); }
+        } else if (hasBgScriptFunction('ONDESTROY')) {
+            try { callBgScriptFunction(['ONDESTROY']); } catch (e:Dynamic) { trace('[Modlauncher] bg destroy error: ' + e); }
+        }
+        currentBgScript = null;
+    }
+}
+
 function loadModBg(modName:String) {
+    cleanupBgScript();
+
     modBgOverlay.visible = false;
     modBgOverlay.alpha = 1;
     clearAnimatedBgSprite(modBgAnim);
@@ -963,27 +1362,43 @@ function loadModBg(modName:String) {
         modBgOverlay.visible = true;
         modBgOverlay.loadGraphic(Paths.image("main-bg"));
     } else {
-        var loadedAnim = loadAnimatedBgSprite(modBgAnim, ['mods/' + modName + '/meta/bg-anim', 'mods/' + modName + '/bg-anim']);
+        var scriptPath:String = null;
+        var customBgPath = 'mods/' + modName + '/meta/bg.hxs';
+        
+        if (FileSystem.exists(customBgPath)) {
+            scriptPath = customBgPath;
+        } else if (FileSystem.exists(DEFAULT_BG_SCRIPT_PATH)) {
+            scriptPath = DEFAULT_BG_SCRIPT_PATH;
+        }
 
-        if (!loadedAnim) {
-            var loaded = false;
-            for (p in ['mods/' + modName + '/meta/bg.png', 'mods/' + modName + '/bg.png']) {
-                if (FileSystem.exists(p)) {
-                    modBgOverlay.loadGraphic(BitmapData.fromFile(p));
-                    modBgOverlay.visible = true;
-                    loaded = true;
-                    break;
+        if (scriptPath != null) {
+            currentBgScript = loadBgScript(scriptPath, modName);
+            
+            if (currentBgScript != null) {
+                try {
+                    var createSucceeded = true;
+                    
+                    if (hasBgScriptFunction('create')) {
+                        createSucceeded = callBgScriptFunction(['create']);
+                    } else if (hasBgScriptFunction('ONCREATE')) {
+                        createSucceeded = callBgScriptFunction(['ONCREATE'], [modName]);
+                    }
+                    
+                    if (!createSucceeded) {
+                        trace('[Modlauncher] bg create phase failed, falling back to png/anim');
+                        currentBgScript = null;
+                        loadModBgFallback(modName);
+                    }
+                } catch(e:Dynamic) {
+                    trace('[Modlauncher] bg script error: ' + e);
+                    currentBgScript = null;
+                    loadModBgFallback(modName);
                 }
+            } else {
+                loadModBgFallback(modName);
             }
-
-            if (!loaded) {
-                if (!hasIcon) {
-                    modBgOverlay.loadGraphic(Paths.image("no-bg"));
-                    modBgOverlay.visible = true;
-                } else {
-                    return;
-                }
-            }
+        } else {
+            loadModBgFallback(modName);
         }
     }
 
@@ -995,6 +1410,29 @@ function loadModBg(modName:String) {
     modBgShadow.updateHitbox();
     modBgShadow.x = middleBar.x - 15;
     modBgShadow.y = middleBar.y - 20;
+}
+
+function loadModBgFallback(modName:String) {
+    var loadedAnim = loadAnimatedBgSprite(modBgAnim, ['mods/' + modName + '/meta/bg-anim', 'mods/' + modName + '/bg-anim']);
+
+    if (!loadedAnim) {
+        var loaded = false;
+        for (p in ['mods/' + modName + '/meta/bg.png', 'mods/' + modName + '/bg.png']) {
+            if (FileSystem.exists(p)) {
+                modBgOverlay.loadGraphic(BitmapData.fromFile(p));
+                modBgOverlay.visible = true;
+                loaded = true;
+                break;
+            }
+        }
+
+        if (!loaded) {
+            if (!hasIcon) {
+                modBgOverlay.loadGraphic(Paths.image("no-bg"));
+                modBgOverlay.visible = true;
+            }
+        }
+    }
 }
 
 function playEnterSound(modName:String) {
