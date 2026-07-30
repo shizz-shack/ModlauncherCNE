@@ -13,12 +13,12 @@ import flixel.util.FlxTimer;
 import sys.FileSystem;
 import sys.io.File;
 import haxe.Json;
-import openfl.display.BitmapData;
 import openfl.media.Sound;
 import flixel.tweens.FlxTween;
 import flixel.tweens.FlxEase;
 import flixel.graphics.frames.FlxAtlasFrames;
 import funkin.backend.MusicBeatTransition;
+import funkin.backend.ModState;
 import funkin.backend.system.framerate.Framerate;
 import funkin.backend.shaders.FunkinShader;
 import hscript.Parser;
@@ -28,10 +28,17 @@ import openfl.system.Capabilities;
 final DIRECTION_KEY:String = "__modlauncher_transition_direction__";
 final MODLAUNCHER_TRANSITION_SCRIPT:String = 'data/transitions/transition.hx';
 final DEFAULT_TRANSITION_SCRIPT_KEY:String = "__modlauncher_default_transition_script__";
+final PREVIOUS_RESOLUTION_KEY:String = "__modlauncher_previous_resolution__";
+final PREVIOUS_WINDOW_SIZE_KEY:String = "__modlauncher_previous_window_size__";
+final RESCALE_RESTART_KEY:String = "__modlauncher_rescale_restart__";
 final ADDON_DIRECTORY:String = "addons/Modlauncher";
 final DEFAULT_BG_SCRIPT_PATH:String = 'data/scripts/default_bg.hxs';
+final MODLAUNCHER_WIDTH:Int = 1280;
+final MODLAUNCHER_HEIGHT:Int = 720;
 public static var mods:Array<String>;
 public static var selection:Int = 0;
+static var hasRescaledThisSession:Bool = false;
+var pendingReset:Bool = false;
 var menuMusic:FlxSound;
 var currentBgScript:Dynamic = null;
 var entryTransitionBg:FlxSprite = null;
@@ -76,12 +83,29 @@ var savedWindowMode:String = null;
 var savedFullscreen:Bool = false;
 
 function create() {
+    loadPreviousWindowState();
+
+    if (!hasRescaledThisSession) {
+        trace('[Modlauncher] Debug: Applying 720p resolution...');
+        hasRescaledThisSession = true;
+        pendingReset = true;
+
+        applyResolution(MODLAUNCHER_WIDTH, MODLAUNCHER_HEIGHT, prevWindowWidth, prevWindowHeight);
+        preserveWindowSize(prevWindowWidth, prevWindowHeight);
+        resizeGameResolution(MODLAUNCHER_WIDTH, MODLAUNCHER_HEIGHT);
+
+        trace('[Modlauncher] Debug: Resolution applied. Reset scheduled for next frame.');
+    }
+    
+    trace('[Modlauncher] Debug: Resolution is set. Proceeding with UI initialization.');
+
     Framerate.fpsCounter.visible = false;
     Framerate.memoryCounter.visible = false;
     Framerate.codenameBuildField.visible = false;
     Framerate.instance.visible = false;
     Framerate.visible = false;
     FlxG.camera.bgColor = FlxColor.BLACK;
+    FlxG.mouse.useSystemCursor = true;
     FlxG.mouse.visible = true;
     mods = ModsFolder.getModsList();
     mods.push(null);
@@ -127,7 +151,7 @@ function create() {
 
     shine = new FlxSprite();
     shine.loadGraphic(Paths.image("shine"));
-    shine.scale(1, 0.5);
+    shine.scale.set(1, 0.5);
     shine.visible = false;
     add(shine);
 
@@ -176,6 +200,16 @@ function create() {
 }
 
 function update(elapsed:Float) {
+    if (pendingReset) {
+        pendingReset = false;
+        trace('[Modlauncher] Debug: Executing delayed state reset.');
+        FlxG.resetState();
+        return;
+    }
+
+    if (selectorLeft == null) return;
+    if (selectorRight == null) return;
+
     if (enteringFromState && entryTransitionBg != null) {
         entryTransitionBg.y = FlxG.camera.scroll.y;
         updateEntryTransitionCover();
@@ -697,12 +731,83 @@ function startExitToMainMenu() {
 
 function finishExitToMainMenu() {
     if (!exitingToMainMenu) return;
-    applyResolution(prevWidth, prevHeight);
+    loadPreviousWindowState();
+    applyResolution(prevWidth, prevHeight, prevWindowWidth, prevWindowHeight);
+    clearPreviousWindowState();
+    hasRescaledThisSession = false; 
+    trace('[Modlauncher] Debug: Exiting to Main Menu. Rescale flag reset.');
     FlxG.switchState(new MainMenuState());
 }
 
-function applyResolution(w:Int, h:Int):Void {
+function loadPreviousWindowState():Void {
+    var savedResolutionValue = Reflect.field(FlxG.save.data, PREVIOUS_RESOLUTION_KEY);
+    var savedResolution = parseResolution(savedResolutionValue == null ? null : Std.string(savedResolutionValue));
+    if (savedResolution != null) {
+        prevWidth = savedResolution[0];
+        prevHeight = savedResolution[1];
+    }
+
+    var savedWindowSizeValue = Reflect.field(FlxG.save.data, PREVIOUS_WINDOW_SIZE_KEY);
+    var savedWindowSize = parseResolution(savedWindowSizeValue == null ? null : Std.string(savedWindowSizeValue));
+    if (savedWindowSize != null) {
+        prevWindowWidth = savedWindowSize[0];
+        prevWindowHeight = savedWindowSize[1];
+    }
+
+    if (prevWidth <= 0) prevWidth = FlxG.width;
+    if (prevHeight <= 0) prevHeight = FlxG.height;
+    if (prevWindowWidth <= 0) prevWindowWidth = prevWidth;
+    if (prevWindowHeight <= 0) prevWindowHeight = prevHeight;
+}
+
+function clearPreviousWindowState():Void {
+    Reflect.deleteField(FlxG.save.data, PREVIOUS_RESOLUTION_KEY);
+    Reflect.deleteField(FlxG.save.data, PREVIOUS_WINDOW_SIZE_KEY);
+    Reflect.deleteField(FlxG.save.data, RESCALE_RESTART_KEY);
+    FlxG.save.flush();
+}
+
+function parseResolution(value:String):Array<Int> {
+    if (value == null) return null;
+
+    var parts:Array<String> = value.split("x");
+    if (parts.length != 2) return null;
+
+    var w = Std.parseInt(parts[0]);
+    var h = Std.parseInt(parts[1]);
+    if (w == null || h == null || w <= 0 || h <= 0) return null;
+
+    return [w, h];
+}
+
+function preserveWindowSize(w:Int, h:Int):Void {
+    if (w <= 0 || h <= 0) return;
+
+    try {
+        window.resize(w, h);
+        window.x = Std.int((Capabilities.screenResolutionX - w) / 2);
+        window.y = Std.int((Capabilities.screenResolutionY - h) / 2);
+        if (FlxG.scaleMode != null) {
+            FlxG.scaleMode.onMeasure(w, h);
+        }
+    } catch (e:Dynamic) {
+        trace('[ModSwitchMenu] Failed to preserve window size: ' + e);
+    }
+}
+
+function resizeGameResolution(w:Int, h:Int):Void {
+    FlxG.initialWidth = w;
+    FlxG.initialHeight = h;
+    FlxG.resizeGame(w, h);
+    if (FlxG.scaleMode != null && window != null) {
+        FlxG.scaleMode.onMeasure(window.width, window.height);
+    }
+}
+
+function applyResolution(w:Int, h:Int, ?windowW:Int, ?windowH:Int):Void {
     var resolutionString:String = w + "x" + h;
+    var targetWindowW:Int = (windowW != null && windowW > 0) ? windowW : w;
+    var targetWindowH:Int = (windowH != null && windowH > 0) ? windowH : h;
 
     FlxG.save.data.screenResolution = resolutionString;
     FlxG.save.data.lastWindowedResolution = resolutionString;
@@ -715,15 +820,18 @@ function applyResolution(w:Int, h:Int):Void {
     try {
         window.fullscreen = false;
         window.borderless = false;
-        window.resize(w, h);
-        window.x = Std.int((Capabilities.screenResolutionX - w) / 2);
-        window.y = Std.int((Capabilities.screenResolutionY - h) / 2);
+        window.resize(targetWindowW, targetWindowH);
+        window.x = Std.int((Capabilities.screenResolutionX - targetWindowW) / 2);
+        window.y = Std.int((Capabilities.screenResolutionY - targetWindowH) / 2);
     } catch (e:Dynamic) {
         trace('[ModSwitchMenu] Failed to apply resolution: ' + e);
     }
 
-    FlxG.initialWidth = w;
-    FlxG.initialHeight = h;
+    resizeGameResolution(w, h);
+    
+    if (FlxG.scaleMode != null) {
+        FlxG.scaleMode.onMeasure(targetWindowW, targetWindowH);
+    }
 
     FlxG.save.flush();
 }
@@ -835,7 +943,6 @@ function fadeMenuBackgroundsForOutro() {
 }
 
 function playSelectAnimation(modName:String) {
-
     acceptingInput = false;
     playingIntro = true;
 
@@ -918,7 +1025,6 @@ function startIntroSafety(modName:String) {
 }
 
 function finishIntro(modName:String) {
-
     playingIntro = false;
 
     if (currentIntroScript != null) {
@@ -1506,6 +1612,9 @@ function destroy() {
         currentIntroScript = null;
     }
 
-    grid.visible = true;
+    if (grid != null) {
+        grid.visible = true;
+    }
+    
     FlxG.camera.scroll.set();
 }
