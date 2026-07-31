@@ -27,7 +27,7 @@
 * **Metadata Reading:** Automatic parsing of the `modpack.ini` file to display the mod's Name, Description, Author, and Version
 * **Info Window:** Built-in pop-up menu (substate) for viewing detailed information about the selected mod
 * **Auto-scaling:** The launcher automatically adjusts the window resolution to 1280x720 upon launch and correctly restores the previous screen resolution upon returning to the main menu.
-* **Full mouse/sensor support :** Switch mods, open information, and close the launcher using the cursor
+* **Full mouse/sensor support:** Switch mods, open information, and close the launcher using the cursor
 * **Custom sounds:** Support for random mod selection sounds loaded from the `meta/enter/` (or `meta/default.ogg`) folder
 
 # 🎨 Mod Customization
