@@ -55,10 +55,9 @@ The launcher offers extensive visual customization options for each individual m
 ```
 
 ## Visual
-* **Icons:** Place the mod icon at `meta/icon.png` or `icon.png` [cite: 3]. Resizing is supported via `info.json`
+* **Icons:** Place the mod icon at `meta/icon.png` or `icon.png`. Resizing is supported via `info.json`
 * **Static Backgrounds:** The supported files are `meta/bg.png` or `bg.png`
-* **Animated Backgrounds:** You can use Sparrow Atlas-based animations (`.png` and `.xml`). Place them at `meta/bg-anim` or `bg-anim` 
-* **Intro Animations:** For a beautiful intro, use `meta/bg-anim-intro`
+* **Animated Backgrounds:** You can use Sparrow Atlas-based animations (`.png` and `.xml`). Place them at `meta/bg-anim` or `bg-anim-intro` 
 
 ## Scripting and Shaders (GLSL)
 The launcher supports embedding custom code via HScript:
