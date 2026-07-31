@@ -23,6 +23,7 @@
 ## 🌟 Key Features
 
 * **Interesting interface:** Wii-like mod selection menu with mesh support, dynamic shadows, and visual effects
+* **Custom BG/icon:** You can display your mod in the modlauncher however you like! Simply add your icon and background image to the `meta` folder, then adjust the icon scale in the '/meta/info.json' file.
 * **Metadata Reading:** Automatic parsing of the `modpack.ini` file to display the mod's Name, Description, Author, and Version
 * **Info Window:** Built-in pop-up menu (substate) for viewing detailed information about the selected mod
 * **Auto-scaling:** The launcher automatically adjusts the window resolution to 1280x720 upon launch and correctly restores the previous screen resolution upon returning to the main menu.
@@ -44,6 +45,7 @@ mods/<img width="1280" height="720" alt="CodenameEngine_YFRtsQRzkS" src="https:/
 │ └── modpack.ini <-- Information (Name, Author, Description)
 ├── meta/
 │ ├── icon.png <-- Mod Icon
+│ ├── info.json <-- Icon configuration file
 │ ├── bg.png <-- Mod Background
 │ ├── bg-anim.png / .xml <-- Animated Background (Optional)
 │ ├── intro.hxs <-- Custom selection animation script
