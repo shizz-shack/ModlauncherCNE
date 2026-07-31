@@ -37,8 +37,6 @@ The launcher offers extensive visual customization options for each individual m
 ## 📂 Mod File Structure (Example)
 
 ```text
-mods/<img width="1280" height="720" alt="CodenameEngine_YFRtsQRzkS" src="https://github.com/user-attachments/assets/639cde4d-a5db-4b8c-a70c-67bec5aaf01f" />
-
 └── YOUR_MOD/
 ├── data/
 │ └── config/
