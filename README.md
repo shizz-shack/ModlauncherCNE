@@ -1,8 +1,7 @@
 # Modlauncher for CNE inspired by ![lunacynne](https://github.com/lunacynne)
-![Codename Engine](https://github.com/CodenameCrew/CodenameEngine) ![Meta Folder Template](https://github.com/shizz-shack/Modlauncher-meta)
+![Codename Engine](https://github.com/CodenameCrew/CodenameEngine) ![Meta Folder Template](https://github.com/shizz-shack/Modlauncher-meta) ![OG modlauncher for VSLICE](https://gamebanana.com/tools/18044)
 <img width="1920" height="1080" alt="preview1" src="https://github.com/user-attachments/assets/34b2c4f5-2204-4c7f-a79a-e9f619da3a87" />
 <img width="1280" height="720" alt="preview2" src="https://github.com/user-attachments/assets/96f02a50-e69f-429a-bda4-b6730fc09dbe" />
-
 
 # Overview
 
@@ -61,7 +60,7 @@ mods/<img width="1280" height="720" alt="CodenameEngine_YFRtsQRzkS" src="https:/
 * **Animated Backgrounds:** You can use Sparrow Atlas-based animations (`.png` and `.xml`). Place them at `meta/bg-anim` or `bg-anim` 
 * **Intro Animations:** For a beautiful intro, use `meta/bg-anim-intro`
 
-## Scripting and Shaders (HScript & GLSL)
+## Scripting and Shaders (GLSL)
 The launcher supports embedding custom code via HScript:
 * **Background Scripts:** Create `meta/bg.hxs` to control the background with code
 * **Intro Scripts:** Create `meta/intro.hxs` to program complex animations when selecting a mod
