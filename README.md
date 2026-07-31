@@ -1,5 +1,5 @@
 # Modlauncher for CNE inspired by ![lunacynne](https://github.com/lunacynne)
-![Codename Engine](https://github.com/CodenameCrew/CodenameEngine) ![Meta Folder Template](https://github.com/shizz-shack/Modlauncher-meta) ![OG modlauncher for VSLICE](https://gamebanana.com/tools/18044)
+[![CODENAME - ENGINE](https://img.shields.io/badge/CODENAME-ENGINE-informational?style=for-the-badge)](https://github.com/CodenameCrew/CodenameEngine) [![TEMPLATE - Modlauncher-meta](https://img.shields.io/badge/TEMPLATE-Modlauncher--meta-blueviolet?style=for-the-badge&logo=gitbook)](https://github.com/shizz-shack/Modlauncher-meta) [![OG - Modlauncher](https://img.shields.io/badge/OG-Modlauncher-inactive?style=for-the-badge)](https://gamebanana.com/tools/18044)
 <img width="1920" height="1080" alt="preview1" src="https://github.com/user-attachments/assets/34b2c4f5-2204-4c7f-a79a-e9f619da3a87" />
 <img width="1280" height="720" alt="preview2" src="https://github.com/user-attachments/assets/96f02a50-e69f-429a-bda4-b6730fc09dbe" />
 
@@ -56,7 +56,7 @@ The launcher offers extensive visual customization options for each individual m
 
 ## Visual
 * **Icons:** Place the mod icon at `meta/icon.png` or `icon.png`. Resizing is supported via `info.json`
-* **Static Backgrounds:** The supported files are `meta/bg.png` or `bg.png`
+* **Static Backgrounds:** The supported files are `meta/bg.png` or `bg-intro.png`
 * **Animated Backgrounds:** You can use Sparrow Atlas-based animations (`.png` and `.xml`). Place them at `meta/bg-anim` or `bg-anim-intro` 
 
 ## Scripting and Shaders (GLSL)
