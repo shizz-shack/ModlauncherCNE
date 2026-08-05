@@ -24,6 +24,7 @@ import funkin.backend.shaders.FunkinShader;
 import hscript.Parser;
 import hscript.Interp;
 import openfl.system.Capabilities;
+import flixel.math.FlxRect;
 
 final DIRECTION_KEY:String = "__modlauncher_transition_direction__";
 final MODLAUNCHER_TRANSITION_SCRIPT:String = 'data/transitions/transition.hx';
@@ -1197,10 +1198,16 @@ function getLoopPrefixFromFrameName(frameName:String):String {
 }
 
 function setupBgSprite(sprite:FlxSprite) {
-    sprite.setGraphicSize(FlxG.width + 500, 450);
+    var ogimageSize = [sprite.width, sprite.height];
+    var resize = Math.min(FlxG.width / ogimageSize[0], FlxG.height / ogimageSize[1]);
+    sprite.setGraphicSize(sprite.width * resize, sprite.height * resize);
     sprite.updateHitbox();
-    sprite.x = middleBar.x;
-    sprite.y = middleBar.y;
+    var _clipRect:FlxRect = new FlxRect(0, 124, 0, 485);
+    _clipRect.width = 1380;
+    _clipRect.height = 485;
+    sprite.clipRect = _clipRect;
+
+    sprite.screenCenter();
 }
 
 function clearAnimatedBgSprite(sprite:FlxSprite) {
