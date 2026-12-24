@@ -8,10 +8,8 @@ import flixel.group.FlxSpriteGroup;
 import openfl.display.BitmapData;
 import openfl.display.Shape;
 import funkin.backend.paths.Paths;
-import sys.io.File;
 import sys.FileSystem;
 import StringTools;
-import Reflect;
 
 var infoCam:FlxCamera;
 var bbg:FlxSprite;
@@ -20,8 +18,6 @@ var escapeText:FlxText;
 var isClosing:Bool = false;
 
 function create() {
-    FlxG.state.persistentUpdate = false;
-
     infoCam = new FlxCamera();
     infoCam.bgColor = FlxColor.TRANSPARENT;
     FlxG.cameras.add(infoCam, false);
@@ -47,37 +43,13 @@ function create() {
     uiGroup.add(roundedRect);
 
     var modName:String = (mods != null && selection >= 0 && selection < mods.length) ? mods[selection] : null;
+    if (modName == "__MODLAUNCHER_DISABLE_MODS__") modName = null;
 
-    var modTitle = "Unknown";
-    var modDesc = "No description available.";
-    var modAuthor = "Unknown";
-    var modVersion = "1.0";
-
-    if (modName != null) {
-        var iniPath = "mods/" + modName + "/data/config/modpack.ini";
-        if (FileSystem.exists(iniPath)) {
-            var content = File.getContent(iniPath);
-            var lines = content.split("\n");
-
-            for (line in lines) {
-                line = StringTools.trim(line);
-                if (StringTools.startsWith(line, "NAME=")) {
-                    modTitle = StringTools.replace(line.substring(5), "\"", "");
-                } else if (StringTools.startsWith(line, "DESCRIPTION=")) {
-                    modDesc = StringTools.replace(line.substring(12), "\"", "");
-                } else if (StringTools.startsWith(line, "AUTHOR=")) {
-                    modAuthor = StringTools.replace(line.substring(7), "\"", "");
-                } else if (StringTools.startsWith(line, "VERSION=")) {
-                    modVersion = StringTools.replace(line.substring(8), "\"", "");
-                }
-            }
-        }
-    } else {
-        modTitle = "Disable Mods";
-        modDesc = "base game without mods";
-        modAuthor = "CNE & Friday Night Funkin' Team";
-        modVersion = "Base";
-    }
+    var metadata = readMetadata(modName);
+    var modTitle = metadata.name;
+    var modDesc = metadata.description;
+    var modAuthor = metadata.author;
+    var modVersion = metadata.version;
 
     var titleText = new FlxText(roundedRect.x + 20, roundedRect.y + 35, w - 40, modTitle + " (v " + modVersion + ")", 42);
     titleText.setFormat(Paths.font("vcr.ttf"), 42, FlxColor.WHITE, "center");
@@ -115,20 +87,37 @@ function create() {
     FlxTween.tween(uiGroup, {alpha: 1}, 0.4, {ease: FlxEase.cubeOut});
 }
 
-function getParentVar(name:String):Dynamic {
+function readMetadata(modName:String):Dynamic {
+    var data = {
+        name: modName == null ? "Disable Mods" : "Unknown",
+        description: modName == null ? "base game without mods" : "No description available.",
+        author: modName == null ? "CNE & Friday Night Funkin' Team" : "Unknown",
+        version: modName == null ? "Base" : "1.0"
+    };
+    if (modName == null) return data;
+
+    var path = 'mods/' + modName + '/data/config/modpack.ini';
+    if (!FileSystem.exists(path)) return data;
+
     try {
-        if (FlxG.state != null) {
-            var stateObj:Dynamic = FlxG.state;
-            if (Reflect.field(stateObj, "script") != null) {
-                var script = Reflect.field(stateObj, "script");
-                if (Reflect.hasField(script, "get")) return script.get(name);
-                if (Reflect.field(script, "variables") != null && script.variables.exists(name)) return script.variables.get(name);
+        for (rawLine in sys.io.File.getContent(path).split("\n")) {
+            var line = StringTools.trim(rawLine);
+            var separator = line.indexOf("=");
+            if (separator <= 0) continue;
+            var key = StringTools.trim(line.substr(0, separator)).toUpperCase();
+            var value = StringTools.replace(StringTools.trim(line.substr(separator + 1)), "\"", "");
+            switch (key) {
+                case "NAME": data.name = value;
+                case "DESCRIPTION": data.description = value;
+                case "AUTHOR": data.author = value;
+                case "VERSION": data.version = value;
+                default:
             }
-            if (Reflect.hasField(stateObj, "getVar")) return stateObj.getVar(name);
-            if (Reflect.hasField(stateObj, name)) return Reflect.field(stateObj, name);
         }
-    } catch (e:Dynamic) {}
-    return null;
+    } catch (e:Dynamic) {
+        trace('[Modlauncher] Failed reading metadata ($path): $e');
+    }
+    return data;
 }
 
 function createRoundedRectangle(width:Int, height:Int, radius:Float, color:FlxColor):FlxSprite {
@@ -146,38 +135,24 @@ function createRoundedRectangle(width:Int, height:Int, radius:Float, color:FlxCo
 }
 
 function update(elapsed:Float) {
-    if (!isClosing && (FlxG.keys.justPressed.ESCAPE || FlxG.keys.justPressed.BACK)) {
-        isClosing = true;
+    var shouldClose = FlxG.keys.justPressed.ESCAPE || FlxG.keys.justPressed.BACK
+        || (FlxG.mouse.justPressed && FlxG.mouse.overlaps(escapeText));
+    if (shouldClose) closeInfo();
+}
 
-        FlxG.keys.reset();
+function closeInfo() {
+    if (isClosing) return;
+    isClosing = true;
+    FlxG.keys.reset();
 
-        FlxTween.tween(uiGroup, {alpha: 0}, 0.3, {
-            ease: FlxEase.quartIn,
-            onComplete: function(_) close()
-        });
-
-        FlxTween.tween(bbg, {alpha: 0}, 0.3, {
-            ease: FlxEase.quartIn
-        });
-    }
-
-    if (!isClosing && (FlxG.mouse.justPressed && FlxG.mouse.overlaps(escapeText))) {
-        isClosing = true;
-
-        FlxG.keys.reset();
-
-        FlxTween.tween(uiGroup, {alpha: 0}, 0.3, {
-            ease: FlxEase.quartIn,
-            onComplete: function(_) close()
-        });
-
-        FlxTween.tween(bbg, {alpha: 0}, 0.3, {
-            ease: FlxEase.quartIn
-        });
-    }
+    FlxTween.tween(uiGroup, {alpha: 0}, 0.3, {
+        ease: FlxEase.quartIn,
+        onComplete: function(_) close()
+    });
+    FlxTween.tween(bbg, {alpha: 0}, 0.3, {ease: FlxEase.quartIn});
 }
 
 function destroy() {
-    FlxG.state.persistentUpdate = true;
-    FlxG.cameras.remove(infoCam);
+    if (infoCam != null && FlxG.cameras.list.contains(infoCam))
+        FlxG.cameras.remove(infoCam);
 }

@@ -8,48 +8,48 @@ import flixel.addons.display.FlxBackdrop;
 import funkin.backend.paths.Paths;
 import openfl.display.BitmapData;
 import flixel.sound.FlxSound;
-import flixel.math.FlxRect;
 import flixel.util.FlxTimer;
 import sys.FileSystem;
 import sys.io.File;
 import haxe.Json;
+import haxe.ds.StringMap;
+import haxe.io.Path;
 import openfl.media.Sound;
 import flixel.tweens.FlxTween;
 import flixel.tweens.FlxEase;
 import flixel.graphics.frames.FlxAtlasFrames;
-import funkin.backend.MusicBeatTransition;
-import funkin.backend.ModState;
 import funkin.backend.system.framerate.Framerate;
 import funkin.backend.shaders.FunkinShader;
 import hscript.Parser;
 import hscript.Interp;
-import openfl.system.Capabilities;
-import flixel.math.FlxRect;
+import funkin.menus.ModSubState;
 
-final DIRECTION_KEY:String = "__modlauncher_transition_direction__";
-final MODLAUNCHER_TRANSITION_SCRIPT:String = 'data/transitions/transition.hx';
-final DEFAULT_TRANSITION_SCRIPT_KEY:String = "__modlauncher_default_transition_script__";
-final PREVIOUS_RESOLUTION_KEY:String = "__modlauncher_previous_resolution__";
-final PREVIOUS_WINDOW_SIZE_KEY:String = "__modlauncher_previous_window_size__";
-final RESCALE_RESTART_KEY:String = "__modlauncher_rescale_restart__";
 final ADDON_DIRECTORY:String = "addons/Modlauncher";
 final DEFAULT_BG_SCRIPT_PATH:String = 'data/scripts/default_bg.hxs';
-final MODLAUNCHER_WIDTH:Int = 1280;
-final MODLAUNCHER_HEIGHT:Int = 720;
-public static var mods:Array<String>;
+final TRANSITION_TIME:Float = 0.65;
+final DISABLE_MODS_ENTRY:String = "__MODLAUNCHER_DISABLE_MODS__";
+
+public static var mods:Array<String> = [];
 public static var selection:Int = 0;
-static var hasRescaledThisSession:Bool = false;
-var pendingReset:Bool = false;
+
 var menuMusic:FlxSound;
 var currentBgScript:Dynamic = null;
-var entryTransitionBg:FlxSprite = null;
-var entryTransitionCover:FlxSprite = null;
-var entryTransitionTween:FlxTween = null;
-var enteringFromState:Bool = false;
-var entryGridWasVisible:Bool = true;
-var exitingToMainMenu:Bool = false;
+var isDestroyingBgScript:Bool = false;
 
-var bgImage:FlxSprite;
+var subCam:FlxCamera = null;
+var transitionTween:FlxTween = null;
+var transitioning:Bool = false;
+var closing:Bool = false;
+var parentMusic:FlxSound = null;
+var parentMusicVolume:Float = 1;
+var parentMusicPitch:Float = 1;
+var parentMusicTween:FlxTween = null;
+var showFps:Bool = true;
+var showMemory:Bool = true;
+var showBuild:Bool = true;
+var showFramerateInstance:Bool = true;
+var showFramerate:Bool = true;
+
 var bgmain:FlxSprite;
 var grid:FlxBackdrop;
 var middleBar:FlxSprite;
@@ -65,70 +65,97 @@ var modNameText:FlxText;
 var modIcon:FlxSprite;
 var modBgShadow:FlxSprite;
 var shine:FlxSprite;
-var shader:CustomShader;
 
 var acceptingInput:Bool = true;
 var introDelay:Float = 0.3;
 var hasIcon:Bool = true;
 var playingIntro:Bool = false;
-var canSwitchToMod:Bool = true;
 var enterSound:FlxSound;
 var currentIntroScript:Dynamic = null;
-
 var originalIconScaleX:Float = 1;
 var originalIconScaleY:Float = 1;
 var safetyTimer:FlxTimer = null;
+var useScreenResSystem:Bool = false;
+var rescaleClass:Dynamic = null;
+var wantedMod:String = null;
+var bgScriptPrograms:StringMap<Dynamic> = new StringMap();
+var scriptLayer:Array<Dynamic> = [];
+var addons:Array<String> = [];
+var addonDisabled:Array<Bool> = [];
+var addonRows:Array<FlxText> = [];
+var addonSelection:Int = 0;
+var inAddons:Bool = false;
+var addonTitle:FlxText;
 
-var savedResolution:String = null;
-var savedWindowMode:String = null;
-var savedFullscreen:Bool = false;
+function getUiScale():Float {
+    try {
+        var getFit = rescaleClass != null ? Reflect.field(rescaleClass, "getFit") : null;
+        if (useScreenResSystem && Reflect.isFunction(getFit)) {
+            var value:Dynamic = Reflect.callMethod(null, getFit, []);
+            if (value != null && value > 0) return value;
+        }
+    } catch (e:Dynamic) {
+        trace('[Modlauncher] ScreenRes scale query failed: $e');
+    }
+
+    return Math.max(0.5, Math.min(3.0, Math.min(FlxG.width / 1280, FlxG.height / 720)));
+}
 
 function create() {
-    loadPreviousWindowState();
-
-    if (!hasRescaledThisSession) {
-        trace('[Modlauncher] Debug: Applying 720p resolution...');
-        hasRescaledThisSession = true;
-        pendingReset = true;
-
-        applyResolution(MODLAUNCHER_WIDTH, MODLAUNCHER_HEIGHT, prevWindowWidth, prevWindowHeight);
-        preserveWindowSize(prevWindowWidth, prevWindowHeight);
-        resizeGameResolution(MODLAUNCHER_WIDTH, MODLAUNCHER_HEIGHT);
-
-        trace('[Modlauncher] Debug: Resolution applied. Reset scheduled for next frame.');
+    var parentState = FlxG.state;
+    if (parentState != null) {
+        parentState.persistentUpdate = false;
+        parentState.persistentDraw = true;
     }
-    
-    trace('[Modlauncher] Debug: Resolution is set. Proceeding with UI initialization.');
 
-    Framerate.fpsCounter.visible = false;
-    Framerate.memoryCounter.visible = false;
-    Framerate.codenameBuildField.visible = false;
-    Framerate.instance.visible = false;
-    Framerate.visible = false;
-    FlxG.camera.bgColor = FlxColor.BLACK;
+    // === ScreenResSystem integration ===
+    useScreenResSystem = false;
+    rescaleClass = Type.resolveClass("funkin.backend.Rescale");
+    try {
+        var screenApi:Dynamic = ScreenRes;
+        if (screenApi != null && screenApi.enabled == true && rescaleClass != null) {
+            useScreenResSystem = true;
+            Reflect.callMethod(null, Reflect.field(rescaleClass, "update"), []);
+            trace("[Modlauncher] ScreenResSystem detected and enabled");
+        }
+    } catch (e:Dynamic) {
+        useScreenResSystem = false;
+        trace("[Modlauncher] ScreenResSystem not available, using fallback");
+    }
+
+    scrubLeakedLayers();
+    hideFramerate();
+    setupSubCamera();
+
     FlxG.mouse.useSystemCursor = true;
     FlxG.mouse.visible = true;
-    mods = ModsFolder.getModsList();
-    mods.push(null);
+    mods = ModsFolder.getModsList({descending: false, mode: "CLEAN"});
+    mods = mods == null ? [] : mods;
+    appendDisableModsEntry();
+    loadAddonEntries();
 
+    // Новый переход: Grid вылетает снизу вверх + saturation предыдущего состояния.
+    // bg.png больше не используется как основной фон в переходе.
+
+    // === Серый оверлей (более плотный, как просили) ===
     bgmain = new FlxSprite(0, 0);
-    bgmain.makeGraphic(FlxG.width, FlxG.height + 100, FlxColor.WHITE);
+    bgmain.makeGraphic(Std.int(FlxG.width), Std.int(FlxG.height), FlxColor.fromRGB(120, 120, 128));
+    bgmain.alpha = 0.8;
     add(bgmain);
 
-    bgImage = new FlxSprite(0, 0).loadGraphic(Paths.image("bg"));
-    bgImage.setGraphicSize(FlxG.width, FlxG.height + 100);
-    bgImage.updateHitbox();
-    bgImage.alpha = 0.4;
-    add(bgImage);
-
     grid = new FlxBackdrop(Paths.image("grid"));
-    grid.scale.set(1.5, 1.5);
-    grid.velocity.set(0, -15);
-    grid.alpha = 0.1;
+    grid.scale.set(1.8, 1.8);
+    grid.velocity.set(0, -22);
+    grid.alpha = 0.12;
     add(grid);
 
-    middleBar = new FlxSprite(-150, FlxG.height / 5 - 25);
-    middleBar.makeGraphic(FlxG.width + 1000, 450, FlxColor.WHITE);
+    // === УЛУЧШЕННАЯ ВЕРСТКА: большой центральный прямоугольник ===
+    var barHeight = Std.int(FlxG.height * 0.54);
+    var barY = (FlxG.height - barHeight) * 0.5;
+
+    middleBar = new FlxSprite(0, barY);
+    middleBar.makeGraphic(FlxG.width, barHeight, FlxColor.WHITE);
+    middleBar.alpha = 0.92;
     add(middleBar);
 
     modBgOverlay = new FlxSprite(middleBar.x, middleBar.y);
@@ -156,73 +183,97 @@ function create() {
     shine.visible = false;
     add(shine);
 
-    modlauncherText = new FlxText(470, 0, FlxG.width, "modlauncher");
-    modlauncherText.setFormat(Paths.font("badpiggiesglowing.ttf"), 60, FlxColor.BLACK, FlxTextAlign.CENTER);
+    // Логотип "modlauncher" справа с адаптивным размером
+    var logoScale = getUiScale();
+    modlauncherText = new FlxText(0, 18, FlxG.width - 35, "modlauncher");
+    modlauncherText.setFormat(Paths.font("badpiggiesglowing.ttf"), Std.int(46 * logoScale), FlxColor.BLACK, FlxTextAlign.RIGHT);
     add(modlauncherText);
 
-    modNameText = new FlxText(0, FlxG.height * 0.825, FlxG.width, "");
-    modNameText.setFormat(Paths.font("jetbrains.ttf"), 27, FlxColor.BLACK, FlxTextAlign.CENTER);
+    modNameText = new FlxText(0, FlxG.height * 0.82, FlxG.width, "");
+    modNameText.setFormat(Paths.font("jetbrains.ttf"), 28, FlxColor.BLACK, FlxTextAlign.CENTER);
     add(modNameText);
 
-    selectorLeft = new FlxSprite(20, 0).loadGraphic(Paths.image("selectorLEFT"));
-    selectorLeft.scale.set(0.2, 0.2);
+    var selectorScale = getUiScale() * 0.22;
+
+    selectorLeft = new FlxSprite(30, 0).loadGraphic(Paths.image("selectorLEFT"));
+    selectorLeft.scale.set(selectorScale, selectorScale);
     selectorLeft.updateHitbox();
     selectorLeft.y = (FlxG.height - selectorLeft.height) * 0.5;
     selectorLeft.alpha = 0.85;
     add(selectorLeft);
 
     selectorRight = new FlxSprite(0, 0).loadGraphic(Paths.image("selectorRIGHT"));
-    selectorRight.scale.set(0.2, 0.2);
+    selectorRight.scale.set(selectorScale, selectorScale);
     selectorRight.updateHitbox();
-    selectorRight.x = FlxG.width - selectorRight.width - 20;
+    selectorRight.x = FlxG.width - selectorRight.width - 30;
     selectorRight.y = (FlxG.height - selectorRight.height) * 0.5;
     selectorRight.alpha = 0.85;
     add(selectorRight);
 
-    infoText = new FlxText(FlxG.width * 0.5 - 200, modNameText.y + 65, 160, "INFO");
-    infoText.setFormat(Paths.font("badpiggiesglowing.ttf"), 24, FlxColor.BLACK, FlxTextAlign.CENTER);
+    var bottomY = Std.int(modNameText.y + 75);
+
+    infoText = new FlxText(FlxG.width * 0.5 - 180, bottomY, 160, "INFO");
+    infoText.setFormat(Paths.font("badpiggiesglowing.ttf"), 26, FlxColor.BLACK, FlxTextAlign.CENTER);
     add(infoText);
 
-    escapeText = new FlxText(FlxG.width * 0.5 + 40, modNameText.y + 65, 180, "ESCAPE");
-    escapeText.setFormat(Paths.font("badpiggiesglowing.ttf"), 24, FlxColor.BLACK, FlxTextAlign.CENTER);
+    escapeText = new FlxText(FlxG.width * 0.5 + 20, bottomY, 180, "ESCAPE");
+    escapeText.setFormat(Paths.font("badpiggiesglowing.ttf"), 26, FlxColor.BLACK, FlxTextAlign.CENTER);
     add(escapeText);
+
+    addonTitle = new FlxText(0, FlxG.height * 0.27, FlxG.width, "ADDONS");
+    addonTitle.setFormat(Paths.font("jetbrains.ttf"), 26, FlxColor.BLACK, FlxTextAlign.CENTER);
+    addonTitle.visible = false;
+    add(addonTitle);
+    refreshAddonRows();
 
     menuMusic = new FlxSound();
     menuMusic.loadEmbedded(Paths.music("mlmusic"), true, true);
-    menuMusic.persist = true;
     menuMusic.volume = 0;
     menuMusic.pitch = 0.5;
+    menuMusic.persist = false;
     menuMusic.play();
     FlxG.sound.list.add(menuMusic);
-    FlxTween.tween(menuMusic, {volume: 0.7, pitch: 1}, transitionDuration, {ease: FlxEase.circOut});
+    FlxTween.tween(menuMusic, {volume: 0.7, pitch: 1}, TRANSITION_TIME, {ease: FlxEase.sineOut});
 
+    preloadBgScripts();
     updateSelection();
-    startEntryTransitionIfNeeded();
+    ensureCurrentBg();
+    pinBackgroundLayers();
+    for (member in members)
+        assignSubCamera(member);
+
+    fadeParentMusicOut();
+    startCameraTransition(true);
+}
+
+function appendDisableModsEntry() {
+    if (mods == null) mods = [];
+    while (mods.remove(null)) {}
+    while (mods.remove(DISABLE_MODS_ENTRY)) {}
+    mods.unshift(DISABLE_MODS_ENTRY);
+    selection = 0;
+}
+
+function getSelectedMod():String {
+    var entry:String = mods != null && selection >= 0 && selection < mods.length ? mods[selection] : DISABLE_MODS_ENTRY;
+    return entry == DISABLE_MODS_ENTRY ? null : entry;
 }
 
 function update(elapsed:Float) {
-    if (pendingReset) {
-        pendingReset = false;
-        trace('[Modlauncher] Debug: Executing delayed state reset.');
-        FlxG.resetState();
+    if (subCam == null || selectorLeft == null || selectorRight == null) return;
+
+    if (transitioning) {
+        if (!closing && (FlxG.keys.justPressed.ESCAPE || controls.BACK)) {
+            startExit();
+        }
         return;
     }
 
-    if (selectorLeft == null) return;
-    if (selectorRight == null) return;
-
-    if (enteringFromState && entryTransitionBg != null) {
-        entryTransitionBg.y = FlxG.camera.scroll.y;
-        updateEntryTransitionCover();
-    }
-
-    if (enteringFromState || exitingToMainMenu) {
-        return;
-    }
-
-    if (currentBgScript != null) {
-        callBgScriptFunction(["update", "ONUPDATE"], [elapsed]);
-    }
+    if (currentBgScript != null)
+        callBgScriptFunction(currentBgScript, ["update", "ONUPDATE"], [elapsed]);
+    var selectedMod = getSelectedMod();
+    if (wantedMod != selectedMod && !isDestroyingBgScript)
+        loadModBg(selectedMod);
 
     if (playingIntro && currentIntroScript != null) {
         try {
@@ -234,11 +285,12 @@ function update(elapsed:Float) {
     }
 
     if (FlxG.keys.justPressed.ESCAPE || controls.BACK) {
-        if (playingIntro) {
-            cancelIntro();
-        }
-        else if (!playingIntro && !exitingToMainMenu) {
-            startExitToMainMenu();
+        var backAction = playingIntro ? "intro" : inAddons ? "addons" : closing ? "closing" : "exit";
+        switch (backAction) {
+            case "intro": cancelIntro();
+            case "addons": toggleMenuMode();
+            case "exit": startExit();
+            default:
         }
         return;
     }
@@ -250,6 +302,16 @@ function update(elapsed:Float) {
     }
     if (!FlxG.mouse.overlaps(selectorRight)) {
         selectorRight.scale.set(0.2, 0.2);
+    }
+
+    if (controls.CHANGE_MODE && addons.length > 0) {
+        toggleMenuMode();
+        return;
+    }
+
+    if (inAddons) {
+        updateAddonControls();
+        return;
     }
 
     if (FlxG.keys.justPressed.I) {
@@ -269,6 +331,18 @@ function update(elapsed:Float) {
 function handlePointerInput():Bool {
     if (!FlxG.mouse.justPressed) return false;
 
+    if (inAddons) {
+        for (i in 0...addonRows.length) {
+            if (!FlxG.mouse.overlaps(addonRows[i])) continue;
+            addonSelection = i;
+            addonDisabled[i] = !addonDisabled[i];
+            updateAddonRows();
+            CoolUtil.playMenuSFX(addonDisabled[i] ? UNCHECKED : CHECKED);
+            return true;
+        }
+        return false;
+    }
+
     if (FlxG.mouse.overlaps(selectorLeft)) {
         changeSelectionAnimated(-1);
         selectorLeft.scale.set(0.25, 0.25);
@@ -287,7 +361,7 @@ function handlePointerInput():Bool {
     }
 
     if (FlxG.mouse.overlaps(escapeText)) {
-        startExitToMainMenu();
+        startExit();
         return true;
     }
 
@@ -304,9 +378,11 @@ function openInfoSubstate() {
 }
 
 function selectCurrentMod() {
+    commitAddonSelection();
     acceptingInput = false;
-    playEnterSound(mods[selection]);
-    playSelectAnimation(mods[selection]);
+    var selectedMod = getSelectedMod();
+    playEnterSound(selectedMod);
+    playSelectAnimation(selectedMod);
 }
 
 function setIntroScriptGlobals(interp:Interp, path:String, ?modName:String) {
@@ -317,16 +393,22 @@ function setIntroScriptGlobals(interp:Interp, path:String, ?modName:String) {
         overlayBounds: overlayBounds,
         introDuration: getIntroDuration(0),
         add: function(object:Dynamic) {
-            return add(object);
+            return ownAndAdd(object);
         },
         insert: function(position:Int, object:Dynamic) {
-            return insert(position, object);
+            return ownAndInsert(object, position);
         },
         insertBehindOverlay: function(object:Dynamic) {
             return insertBehindOverlay(object);
         },
         remove: function(object:Dynamic, splice:Bool) {
-            return remove(object, splice);
+            if (object == null) return null;
+            try {
+                return remove(object, splice == null ? true : splice);
+            } catch (e:Dynamic) {
+                trace('[Modlauncher] safe remove failed: ' + e);
+                return null;
+            }
         },
         finishIntro: function(name:String) {
             return finishIntro(name);
@@ -468,17 +550,10 @@ function loadIntroScript(path:String, ?modName:String) {
 }
 
 function getIntroOverlayBounds():Dynamic {
-    var width = modBgOverlay != null ? modBgOverlay.width : 0;
-    var height = modBgOverlay != null ? modBgOverlay.height : 0;
-    var x = modBgOverlay != null ? modBgOverlay.x : 0;
-    var y = modBgOverlay != null ? modBgOverlay.y : 0;
-
-    if (width <= 0 || height <= 0) {
-        width = FlxG.width;
-        height = FlxG.height;
-        x = 0;
-        y = 0;
-    }
+    var x:Float = middleBar != null ? middleBar.x : 0;
+    var y:Float = middleBar != null ? middleBar.y : 0;
+    var width:Float = middleBar != null ? middleBar.width : FlxG.width;
+    var height:Float = middleBar != null ? middleBar.height : FlxG.height;
 
     return {
         x: x,
@@ -500,15 +575,109 @@ function getIntroDuration(minDuration:Float = 0):Float {
     return duration;
 }
 
-function insertBehindOverlay(object:Dynamic) {
-    var overlayIndex = modBgOverlay != null ? members.indexOf(modBgOverlay) : -1;
-    if (overlayIndex < 0) {
-        add(object);
-        return object;
-    }
-
-    insert(overlayIndex, object);
+function ownSprite(object:Dynamic) {
+    if (object == null) return null;
+    assignSubCamera(object);
+    if (scriptLayer.indexOf(object) < 0)
+        scriptLayer.push(object);
     return object;
+}
+
+function ownAndAdd(object:Dynamic) {
+    ownSprite(object);
+    add(object);
+    pinBackgroundLayers();
+    return object;
+}
+
+function ownAndInsert(object:Dynamic, position:Int) {
+    ownSprite(object);
+    var barIndex = middleBar != null ? members.indexOf(middleBar) : 2;
+    if (position <= barIndex)
+        position = barIndex + 1;
+    insert(position, object);
+    pinBackgroundLayers();
+    return object;
+}
+
+function insertBehindOverlay(object:Dynamic) {
+    ownSprite(object);
+    var barIndex = middleBar != null ? members.indexOf(middleBar) : -1;
+    var insertAt = barIndex >= 0 ? barIndex + 1 : 3;
+    if (members != null && members.indexOf(object) >= 0)
+        remove(object, true);
+    if (insertAt > members.length) insertAt = members.length;
+    insert(insertAt, object);
+    pinBackgroundLayers();
+    return object;
+}
+
+function moveToIndex(object:Dynamic, index:Int) {
+    if (object == null || members == null) return;
+    assignSubCamera(object);
+    var current = members.indexOf(object);
+    if (current < 0) return;
+    if (index < 0) index = 0;
+    if (index > members.length - 1) index = members.length - 1;
+    if (current == index) return;
+    remove(object, true);
+    insert(index, object);
+    assignSubCamera(object);
+}
+
+function pinBackgroundLayers() {
+    moveToIndex(bgmain, 0);
+    moveToIndex(grid, 1);
+    moveToIndex(middleBar, 2);
+    var index = 3;
+    for (sprite in scriptLayer) {
+        if (sprite == null || members == null || members.indexOf(sprite) < 0) continue;
+        moveToIndex(sprite, index);
+        index++;
+    }
+}
+
+function releaseOwned(sprite:Dynamic) {
+    if (sprite == null) return;
+    try { sprite.cameras = []; } catch (e:Dynamic) {}
+    try {
+        if (members != null && members.indexOf(sprite) >= 0)
+            remove(sprite, true);
+    } catch (e:Dynamic) {}
+    try {
+        var parentState = FlxG.state;
+        if (parentState != null && parentState.members != null && parentState.members.indexOf(sprite) >= 0)
+            parentState.remove(sprite, true);
+    } catch (e:Dynamic) {}
+    try { sprite.destroy(); } catch (e:Dynamic) {}
+}
+
+function clearScriptLayer() {
+    var copy = scriptLayer.copy();
+    scriptLayer = [];
+    for (sprite in copy)
+        releaseOwned(sprite);
+}
+
+function scrubLeakedLayers() {
+    var states = [];
+    if (FlxG.state != null) states.push(FlxG.state);
+    if (FlxG.state != null && FlxG.state.subState != null) states.push(FlxG.state.subState);
+    for (state in states) {
+        if (state == null || state.members == null) continue;
+        var doomed = [];
+        for (member in state.members) {
+            if (member != null && scriptLayer.indexOf(member) >= 0)
+                doomed.push(member);
+        }
+        for (member in doomed) {
+            try {
+                member.cameras = [];
+                state.remove(member, true);
+                member.destroy();
+            } catch (e:Dynamic) {}
+        }
+    }
 }
 
 function resolveAddonFile(relativePath:String):String {
@@ -541,7 +710,7 @@ function normalizeRelativePath(relativePath:String):String {
 }
 
 function resolveModFile(relativePath:String, ?targetModName:String):String {
-    if (targetModName == null) targetModName = mods != null ? mods[selection] : null;
+    if (targetModName == null) targetModName = getSelectedMod();
     if (targetModName == null) return null;
 
     var normalized = normalizeRelativePath(relativePath);
@@ -578,13 +747,17 @@ function inlineModShaderImports(source:String, shaderDir:String, sourcePath:Stri
         var importPath = shaderDir + "/" + importName;
         var replacement = "";
 
-        if (visited.indexOf(importPath) >= 0) {
-            trace('[Modlauncher] shader import cycle skipped: ' + importPath);
-        } else if (FileSystem.exists(importPath)) {
-            visited.push(importPath);
-            replacement = inlineModShaderImports(File.getContent(importPath), shaderDir, importPath, visited);
-        } else {
-            trace('[Modlauncher] shader import not found (' + sourcePath + '): ' + importPath);
+            switch (visited.indexOf(importPath) >= 0) {
+                case true:
+                    trace('[Modlauncher] shader import cycle skipped: ' + importPath);
+                case false:
+                    switch (FileSystem.exists(importPath)) {
+                        case true:
+                            visited.push(importPath);
+                            replacement = inlineModShaderImports(File.getContent(importPath), shaderDir, importPath, visited);
+                        case false:
+                            trace('[Modlauncher] shader import not found (' + sourcePath + '): ' + importPath);
+                    }
         }
 
         processed = StringTools.replace(processed, importRegex.matched(0), replacement);
@@ -600,7 +773,7 @@ function readModShaderSource(path:String, shaderDir:String, visited:Array<String
 }
 
 function loadModShader(name:String, ?targetModName:String, ?glslVersion:String):Dynamic {
-    if (targetModName == null) targetModName = mods != null ? mods[selection] : null;
+    if (targetModName == null) targetModName = getSelectedMod();
     if (targetModName == null) {
         trace('[Modlauncher] shader "' + name + '" has no mod context');
         return null;
@@ -628,271 +801,148 @@ function loadModShader(name:String, ?targetModName:String, ?glslVersion:String):
     return shader;
 }
 
-function startEntryTransitionIfNeeded() {
-    if (getTransitionDirection() >= 0) {
-        clearTransitionDirection();
-        clearPrevGameBitmap();
-        restoreDefaultTransition();
-        return;
-    }
+function assignSubCamera(object:Dynamic) {
+    if (object != null && subCam != null)
+        object.cameras = [subCam];
+    return object;
+}
 
-    if (prevGameBitmap == null) {
-        finishEntryTransition();
-        clearTransitionDirection();
-        restoreDefaultTransition();
-        return;
-    }
+function setupSubCamera() {
+    var w = Std.int(FlxG.width);
+    var h = Std.int(FlxG.height);
+    
+    subCam = new FlxCamera(0, 0, w, h);
+    subCam.bgColor = 0;
+    FlxG.cameras.add(subCam, false);
+    cameras = [subCam];
+}
 
-    enteringFromState = true;
-    acceptingInput = false;
-    entryGridWasVisible = grid.visible;
-    grid.visible = false;
+function hideFramerate() {
+    showFps = Framerate.fpsCounter.visible;
+    showMemory = Framerate.memoryCounter.visible;
+    showBuild = Framerate.codenameBuildField.visible;
+    showFramerateInstance = Framerate.instance.visible;
+    showFramerate = Framerate.visible;
 
-    entryTransitionBg = buildTransitionScreenshot(prevGameBitmap);
-    entryTransitionBg.scrollFactor.set(1, 1);
-    insert(0, entryTransitionBg);
+    Framerate.fpsCounter.visible = false;
+    Framerate.memoryCounter.visible = false;
+    Framerate.codenameBuildField.visible = false;
+    Framerate.instance.visible = false;
+    Framerate.visible = false;
+}
 
-    entryTransitionCover = buildTransitionScreenshot(prevGameBitmap);
-    entryTransitionCover.scrollFactor.set(1, 1);
-    insert(members.indexOf(grid) + 1, entryTransitionCover);
+function restoreFramerate() {
+    Framerate.fpsCounter.visible = showFps;
+    Framerate.memoryCounter.visible = showMemory;
+    Framerate.codenameBuildField.visible = showBuild;
+    Framerate.instance.visible = showFramerateInstance;
+    Framerate.visible = showFramerate;
+}
 
-    FlxG.camera.scroll.set(0, -FlxG.height);
-    entryTransitionBg.y = FlxG.camera.scroll.y;
-    entryTransitionCover.y = FlxG.camera.scroll.y;
-    updateEntryTransitionCover();
+function fadeParentMusicOut() {
+    parentMusic = FlxG.sound.music;
+    if (parentMusic == null) return;
 
-    entryTransitionTween = FlxTween.tween(FlxG.camera.scroll, {y: 0}, transitionDuration, {
-        ease: FlxEase.circInOut,
+    parentMusicVolume = parentMusic.volume;
+    parentMusicPitch = parentMusic.pitch;
+    if (parentMusicTween != null)
+        parentMusicTween.cancel();
+
+    parentMusicTween = FlxTween.tween(parentMusic, {volume: 0, pitch: 0}, TRANSITION_TIME, {
+        ease: FlxEase.sineOut,
         onComplete: function(_) {
-            finishEntryTransition();
+            parentMusicTween = null;
+            if (!closing && parentMusic != null)
+                parentMusic.pause();
         }
     });
 }
 
-function finishEntryTransition() {
-    enteringFromState = false;
-    acceptingInput = true;
-    FlxG.camera.scroll.set();
-    grid.visible = entryGridWasVisible;
-
-    if (entryTransitionTween != null) {
-        entryTransitionTween.cancel();
-        entryTransitionTween = null;
+function fadeParentMusicIn() {
+    if (parentMusic == null) return;
+    if (parentMusicTween != null) {
+        parentMusicTween.cancel();
+        parentMusicTween = null;
     }
 
-    if (entryTransitionBg != null) {
-        remove(entryTransitionBg, true);
-        entryTransitionBg.destroy();
-        entryTransitionBg = null;
-    }
-
-    if (entryTransitionCover != null) {
-        entryTransitionCover.clipRect = null;
-        remove(entryTransitionCover, true);
-        entryTransitionCover.destroy();
-        entryTransitionCover = null;
-    }
-
-    clearPrevGameBitmap();
-    clearTransitionDirection();
-    restoreDefaultTransition();
+    parentMusic.resume();
+    FlxTween.tween(parentMusic, {volume: parentMusicVolume, pitch: parentMusicPitch}, TRANSITION_TIME, {ease: FlxEase.sineOut});
 }
 
-function updateEntryTransitionCover() {
-    if (entryTransitionCover == null) return;
+function startCameraTransition(entering:Bool) {
+    if (subCam == null) {
+        if (!entering) finishClose();
+        return;
+    }
 
-    var coverHeight = Std.int(Math.max(0, Math.min(FlxG.height, -FlxG.camera.scroll.y)));
-    entryTransitionCover.y = FlxG.camera.scroll.y;
-    entryTransitionCover.visible = coverHeight > 0;
-    entryTransitionCover.clipRect = coverHeight > 0 ? new FlxRect(0, 0, entryTransitionCover.width, coverHeight) : null;
-}
+    if (transitionTween != null) {
+        transitionTween.cancel();
+        transitionTween = null;
+    }
 
-function startExitToMainMenu() {
-    exitingToMainMenu = true;
+    transitioning = true;
     acceptingInput = false;
-    useModlauncherTransition();
-    Reflect.setField(FlxG.save.data, DIRECTION_KEY, 1);
-    grid.visible = true;
-    
+    bgmain.alpha = 0.8;
+
+    entering ? playEnterTransition() : playExitTransition();
+}
+
+function playEnterTransition() {
+    grid.y = FlxG.height + 50;
+    grid.alpha = 0;
+
+    transitionTween = tween(grid, {y: 0, alpha: 0.12}, TRANSITION_TIME, FlxEase.cubeOut, function() {
+        transitionTween = null;
+        transitioning = false;
+        acceptingInput = !closing;
+        ensureCurrentBg();
+    });
+
+    fadeGroup([middleBar, modBgShadow, modBgOverlay, modlauncherText, selectorLeft, selectorRight, infoText, escapeText, modNameText, modIcon], 1, 0.45, TRANSITION_TIME * 0.45);
+}
+
+function playExitTransition() {
     if (menuMusic != null)
-    {
-        FlxTween.tween(menuMusic, {volume: 0, pitch: 0}, 0.5, {
-            ease: FlxEase.circIn,
-            onComplete: function(_)
-            {
-                finishExitToMainMenu();
-            }
-        });
+        tween(menuMusic, {volume: 0, pitch: 0.6}, TRANSITION_TIME * 0.9, FlxEase.sineIn, null);
+    fadeParentMusicIn();
+    fadeGroup([middleBar, modBgShadow, modBgOverlay, modlauncherText, selectorLeft, selectorRight, infoText, escapeText, modNameText, modIcon], 0, TRANSITION_TIME * 0.7, 0);
+    transitionTween = tween(grid, {y: FlxG.height + 100, alpha: 0}, TRANSITION_TIME, FlxEase.cubeIn, function() {
+        transitionTween = null;
+        finishClose();
+    });
+}
+
+function tween(target:Dynamic, values:Dynamic, time:Float, ease:Dynamic, onComplete:Dynamic) {
+    if (target == null) {
+        if (onComplete != null) onComplete();
+        return null;
     }
-    else
-    {
-        finishExitToMainMenu();
-    }
-}
-
-function finishExitToMainMenu() {
-    if (!exitingToMainMenu) return;
-    loadPreviousWindowState();
-    applyResolution(prevWidth, prevHeight, prevWindowWidth, prevWindowHeight);
-    clearPreviousWindowState();
-    hasRescaledThisSession = false; 
-    trace('[Modlauncher] Debug: Exiting to Main Menu. Rescale flag reset.');
-    FlxG.switchState(new MainMenuState());
-}
-
-function loadPreviousWindowState():Void {
-    var savedResolutionValue = Reflect.field(FlxG.save.data, PREVIOUS_RESOLUTION_KEY);
-    var savedResolution = parseResolution(savedResolutionValue == null ? null : Std.string(savedResolutionValue));
-    if (savedResolution != null) {
-        prevWidth = savedResolution[0];
-        prevHeight = savedResolution[1];
-    }
-
-    var savedWindowSizeValue = Reflect.field(FlxG.save.data, PREVIOUS_WINDOW_SIZE_KEY);
-    var savedWindowSize = parseResolution(savedWindowSizeValue == null ? null : Std.string(savedWindowSizeValue));
-    if (savedWindowSize != null) {
-        prevWindowWidth = savedWindowSize[0];
-        prevWindowHeight = savedWindowSize[1];
-    }
-
-    if (prevWidth <= 0) prevWidth = FlxG.width;
-    if (prevHeight <= 0) prevHeight = FlxG.height;
-    if (prevWindowWidth <= 0) prevWindowWidth = prevWidth;
-    if (prevWindowHeight <= 0) prevWindowHeight = prevHeight;
-}
-
-function clearPreviousWindowState():Void {
-    Reflect.deleteField(FlxG.save.data, PREVIOUS_RESOLUTION_KEY);
-    Reflect.deleteField(FlxG.save.data, PREVIOUS_WINDOW_SIZE_KEY);
-    Reflect.deleteField(FlxG.save.data, RESCALE_RESTART_KEY);
-    FlxG.save.flush();
-}
-
-function parseResolution(value:String):Array<Int> {
-    if (value == null) return null;
-
-    var parts:Array<String> = value.split("x");
-    if (parts.length != 2) return null;
-
-    var w = Std.parseInt(parts[0]);
-    var h = Std.parseInt(parts[1]);
-    if (w == null || h == null || w <= 0 || h <= 0) return null;
-
-    return [w, h];
-}
-
-function preserveWindowSize(w:Int, h:Int):Void {
-    if (w <= 0 || h <= 0) return;
-
-    try {
-        window.resize(w, h);
-        window.x = Std.int((Capabilities.screenResolutionX - w) / 2);
-        window.y = Std.int((Capabilities.screenResolutionY - h) / 2);
-        if (FlxG.scaleMode != null) {
-            FlxG.scaleMode.onMeasure(w, h);
+    return FlxTween.tween(target, values, time, {
+        ease: ease,
+        onComplete: function(_) {
+            if (onComplete != null) onComplete();
         }
-    } catch (e:Dynamic) {
-        trace('[ModSwitchMenu] Failed to preserve window size: ' + e);
+    });
+}
+
+function fadeGroup(objects:Array<Dynamic>, alpha:Float, time:Float, delay:Float) {
+    for (obj in objects) {
+        if (obj == null) continue;
+        obj.alpha = delay > 0 ? 0 : obj.alpha;
+        FlxTween.tween(obj, {alpha: alpha}, time, {startDelay: delay, ease: FlxEase.quadOut});
     }
 }
 
-function resizeGameResolution(w:Int, h:Int):Void {
-    FlxG.initialWidth = w;
-    FlxG.initialHeight = h;
-    FlxG.resizeGame(w, h);
-    if (FlxG.scaleMode != null && window != null) {
-        FlxG.scaleMode.onMeasure(window.width, window.height);
-    }
+function startExit() {
+    if (closing) return;
+    closing = true;
+    acceptingInput = false;
+    startCameraTransition(false);
 }
 
-function applyResolution(w:Int, h:Int, ?windowW:Int, ?windowH:Int):Void {
-    var resolutionString:String = w + "x" + h;
-    var targetWindowW:Int = (windowW != null && windowW > 0) ? windowW : w;
-    var targetWindowH:Int = (windowH != null && windowH > 0) ? windowH : h;
-
-    FlxG.save.data.screenResolution = resolutionString;
-    FlxG.save.data.lastWindowedResolution = resolutionString;
-
-    if (FlxG.save.data.windowMode == null || FlxG.save.data.windowMode == "fullscreen") {
-        FlxG.save.data.windowMode = "windowed";
-        FlxG.save.data.fullscreen = false;
-    }
-
-    try {
-        window.fullscreen = false;
-        window.borderless = false;
-        window.resize(targetWindowW, targetWindowH);
-        window.x = Std.int((Capabilities.screenResolutionX - targetWindowW) / 2);
-        window.y = Std.int((Capabilities.screenResolutionY - targetWindowH) / 2);
-    } catch (e:Dynamic) {
-        trace('[ModSwitchMenu] Failed to apply resolution: ' + e);
-    }
-
-    resizeGameResolution(w, h);
-    
-    if (FlxG.scaleMode != null) {
-        FlxG.scaleMode.onMeasure(targetWindowW, targetWindowH);
-    }
-
-    FlxG.save.flush();
-}
-
-function buildTransitionScreenshot(bitmap:BitmapData):FlxSprite {
-    var sprite = new FlxSprite();
-    sprite.pixels = bitmap;
-    sprite.scrollFactor.set();
-
-    var game = FlxG.game;
-    var screenWidth = game.x * 2 + game.width;
-    var aspectChange = bitmap.width * screenWidth;
-    var edgeX = game.x / aspectChange;
-    var edgeY = game.y / aspectChange;
-
-    if (sprite.frame != null) {
-        sprite.frame.frame = sprite.frame.frame.set(
-            edgeX,
-            edgeY,
-            bitmap.width - edgeX * 2,
-            bitmap.height - edgeY * 2
-        );
-        var frameCopy = sprite.frame;
-        sprite.frame = null;
-        sprite.frame = frameCopy;
-    }
-
-    sprite.setGraphicSize(FlxG.width, FlxG.height);
-    sprite.updateHitbox();
-    sprite.screenCenter();
-    return sprite;
-}
-
-function getTransitionDirection():Int {
-    var value = Reflect.field(FlxG.save.data, DIRECTION_KEY);
-    return value == null ? 0 : Std.int(value);
-}
-
-function clearTransitionDirection() {
-    Reflect.deleteField(FlxG.save.data, DIRECTION_KEY);
-}
-
-function clearPrevGameBitmap() {
-    if (prevGameBitmap != null) {
-        prevGameBitmap.dispose();
-        prevGameBitmap = null;
-    }
-}
-
-function useModlauncherTransition() {
-    if (Reflect.field(FlxG.save.data, DEFAULT_TRANSITION_SCRIPT_KEY) == null && MusicBeatTransition.script != MODLAUNCHER_TRANSITION_SCRIPT) {
-        Reflect.setField(FlxG.save.data, DEFAULT_TRANSITION_SCRIPT_KEY, MusicBeatTransition.script);
-    }
-    MusicBeatTransition.script = MODLAUNCHER_TRANSITION_SCRIPT;
-}
-
-function restoreDefaultTransition() {
-    var defaultScript = Reflect.field(FlxG.save.data, DEFAULT_TRANSITION_SCRIPT_KEY);
-    MusicBeatTransition.script = defaultScript == null ? "" : Std.string(defaultScript);
-    Reflect.deleteField(FlxG.save.data, DEFAULT_TRANSITION_SCRIPT_KEY);
+function finishClose() {
+    // ScreenResSystem сам управляет разрешением — не возвращаем старое окно
+    close();
 }
 
 function fadeMenuForegroundForIntro() {
@@ -921,26 +971,8 @@ function fadeMenuForegroundForIntro() {
 }
 
 function fadeMenuBackgroundsForOutro() {
-    var tweenTime = 0.3;
-    var ease = FlxEase.cubeInOut;
-
-    FlxTween.cancelTweensOf(bgmain);
-    FlxTween.cancelTweensOf(bgImage);
-    FlxTween.cancelTweensOf(grid);
-    FlxTween.cancelTweensOf(middleBar);
-    FlxTween.cancelTweensOf(modBgShadow);
-    FlxTween.cancelTweensOf(modBgOverlay);
-    FlxTween.cancelTweensOf(modBgAnim);
-    FlxTween.cancelTweensOf(modBgIntroAnim);
-
-    FlxTween.tween(bgmain, { alpha: 0 }, tweenTime, { ease: ease });
-    FlxTween.tween(bgImage, { alpha: 0 }, tweenTime, { ease: ease });
-    FlxTween.tween(grid, { alpha: 0 }, tweenTime, { ease: ease });
-    FlxTween.tween(middleBar, { alpha: 0 }, tweenTime, { ease: ease });
-    FlxTween.tween(modBgShadow, { alpha: 0 }, tweenTime, { ease: ease });
-    FlxTween.tween(modBgOverlay, { alpha: 0 }, tweenTime, { ease: ease });
-    FlxTween.tween(modBgAnim, { alpha: 0 }, tweenTime, { ease: ease });
-    FlxTween.tween(modBgIntroAnim, { alpha: 0 }, tweenTime, { ease: ease });
+    // Эта функция больше не используется в новом переходе
+    // (всё обрабатывается в startCameraTransition(false))
 }
 
 function playSelectAnimation(modName:String) {
@@ -958,14 +990,17 @@ function playSelectAnimation(modName:String) {
     var scriptPath:String = null;
 
     trace('[Modlauncher] checking intro path: ' + introPath);
-    if (FileSystem.exists(introPath)) {
-        scriptPath = introPath;
-    } else if (FileSystem.exists(defaultIntroPath)) {
-        scriptPath = defaultIntroPath;
-    } else {
-        ModsFolder.switchMod(modName);
-        resetIntroState();
-        return;
+    switch (FileSystem.exists(introPath)) {
+        case true:
+            scriptPath = introPath;
+        case false:
+            switch (FileSystem.exists(defaultIntroPath)) {
+                case true: scriptPath = defaultIntroPath;
+                case false:
+                    ModsFolder.switchMod(modName);
+                    resetIntroState();
+                    return;
+            }
     }
 
     fadeMenuForegroundForIntro();
@@ -980,22 +1015,32 @@ function playSelectAnimation(modName:String) {
         var createSucceeded = true;
         var startSucceeded = true;
 
-        if (hasIntroScriptFunction('create')) {
-            createSucceeded = callIntroScriptFunction(['create']);
-        } else if (hasIntroScriptFunction('ONCREATE')) {
-            createSucceeded = callIntroScriptFunction(['ONCREATE'], [modName]);
-        } else if (hasIntroScriptFunction('new')) {
-            createSucceeded = callIntroScriptFunction(['new']);
+        switch (hasIntroScriptFunction('create')) {
+            case true:
+                createSucceeded = callIntroScriptFunction(['create']);
+            case false:
+                switch (hasIntroScriptFunction('ONCREATE')) {
+                    case true: createSucceeded = callIntroScriptFunction(['ONCREATE'], [modName]);
+                    case false:
+                        switch (hasIntroScriptFunction('new')) {
+                            case true: createSucceeded = callIntroScriptFunction(['new']);
+                            case false:
+                        }
+                }
         }
 
         if (!createSucceeded) {
             throw 'Intro create phase failed: ' + scriptPath;
         }
 
-        if (hasIntroScriptFunction('start')) {
-            startSucceeded = callIntroScriptFunction(['start']);
-        } else if (hasIntroScriptFunction('ONSTART')) {
-            startSucceeded = callIntroScriptFunction(['ONSTART']);
+        switch (hasIntroScriptFunction('start')) {
+            case true:
+                startSucceeded = callIntroScriptFunction(['start']);
+            case false:
+                switch (hasIntroScriptFunction('ONSTART')) {
+                    case true: startSucceeded = callIntroScriptFunction(['ONSTART'], [modName]);
+                    case false:
+                }
         }
 
         if (!startSucceeded) {
@@ -1074,7 +1119,6 @@ function cancelIntro() {
     var tweenTime = 0.25;
     var ease = FlxEase.cubeIn;
 
-    FlxTween.cancelTweensOf(bgImage);
     FlxTween.cancelTweensOf(grid);
     FlxTween.cancelTweensOf(middleBar);
     FlxTween.cancelTweensOf(modBgShadow);
@@ -1103,9 +1147,8 @@ function cancelIntro() {
 
     shine.visible = false;
 
-    FlxTween.tween(bgmain, { alpha: 1 }, tweenTime, { ease: ease });
-    FlxTween.tween(bgImage, { alpha: 0.4 }, tweenTime, { ease: ease });
-    FlxTween.tween(grid, { alpha: 0.1 }, tweenTime, { ease: ease });
+    FlxTween.tween(bgmain, { alpha: 0.8 }, tweenTime, { ease: ease });
+    FlxTween.tween(grid, { alpha: 0.12 }, tweenTime, { ease: ease });
     FlxTween.tween(middleBar, { alpha: 1 }, tweenTime, { ease: ease });
     FlxTween.tween(modBgShadow, { alpha: 0.1 }, tweenTime, { ease: ease });
     FlxTween.tween(modlauncherText, { alpha: 1 }, tweenTime, { ease: ease });
@@ -1175,9 +1218,24 @@ function changeSelectionAnimated(change:Int) {
 }
 
 function updateSelection() {
-    modNameText.text = mods[selection] != null ? mods[selection] : "Disable Mods";
-    loadModIcon(mods[selection]);
-    loadModBg(mods[selection]);
+    var entry:String = mods[selection];
+    var selectedMod = getSelectedMod();
+    modNameText.text = entry == DISABLE_MODS_ENTRY ? "Disable Mods" : getModDisplayName(selectedMod);
+    loadModIcon(selectedMod);
+    loadModBg(selectedMod);
+}
+
+function getModDisplayName(modName:String):String {
+    if (Options.legacyModMenuNames) return modName;
+    try {
+        var conf:Dynamic = ModsFolder.getModConfig(modName);
+        var common:Dynamic = conf != null && conf.exists("Common") ? conf.get("Common") : null;
+        var configuredName:String = common != null && common.exists("NAME") ? common.get("NAME") : modName;
+        return configuredName == null || configuredName == "" || configuredName == "YOUR MOD NAME HERE" ? modName : configuredName;
+    } catch (e:Dynamic) {
+        trace('[Modlauncher] Could not read display name for "$modName": $e');
+        return modName;
+    }
 }
 
 function getLoopPrefixFromFrameName(frameName:String):String {
@@ -1198,16 +1256,13 @@ function getLoopPrefixFromFrameName(frameName:String):String {
 }
 
 function setupBgSprite(sprite:FlxSprite) {
-    var ogimageSize = [sprite.width, sprite.height];
-    var resize = Math.min(FlxG.width / ogimageSize[0], FlxG.height / ogimageSize[1]);
-    sprite.setGraphicSize(sprite.width * resize, sprite.height * resize);
-    sprite.updateHitbox();
-    var _clipRect:FlxRect = new FlxRect(0, 124, 0, 485);
-    _clipRect.width = 1380;
-    _clipRect.height = 485;
-    sprite.clipRect = _clipRect;
+    if (sprite == null || middleBar == null) return;
 
-    sprite.screenCenter();
+    var bounds = getIntroOverlayBounds();
+    sprite.clipRect = null;
+    sprite.setGraphicSize(Std.int(bounds.width), Std.int(bounds.height));
+    sprite.updateHitbox();
+    sprite.setPosition(bounds.x, bounds.y);
 }
 
 function clearAnimatedBgSprite(sprite:FlxSprite) {
@@ -1283,23 +1338,33 @@ function loadModIcon(modName:String) {
         }
     }
 
-    if (modName == null) {
-        modIcon.loadGraphic(Paths.image("main"));
-        isMain = true;
-    } else {
-        var loaded = false;
-        for (p in ['mods/' + modName + '/meta/icon.png', 'mods/' + modName + '/icon.png']) {
-            if (FileSystem.exists(p)) {
-                modIcon.loadGraphic(BitmapData.fromFile(p));
-                loaded = true;
-                break;
+    switch (modName) {
+        case null:
+            try {
+                modIcon.loadGraphic(Paths.image("main"));
+            } catch (e:Dynamic) {
+                modIcon.makeGraphic(200, 200, FlxColor.GRAY);
             }
-        }
-        if (!loaded) {
-            modIcon.loadGraphic(Paths.image("no-icon"));
-            hasIcon = false;
-            isNoIcon = true;
-        }
+            isMain = true;
+        default:
+            var loaded = false;
+            for (p in ['mods/' + modName + '/meta/icon.png', 'mods/' + modName + '/icon.png']) {
+                if (FileSystem.exists(p)) {
+                    modIcon.loadGraphic(BitmapData.fromFile(p));
+                    loaded = true;
+                    break;
+                }
+            }
+            if (!loaded) {
+                try {
+                    modIcon.loadGraphic(Paths.image("no-icon"));
+                } catch (e:Dynamic) {
+                    trace("[Modlauncher] Failed to load no-icon.png, using empty graphic");
+                    modIcon.makeGraphic(200, 200, FlxColor.TRANSPARENT);
+                }
+                hasIcon = false;
+                isNoIcon = true;
+            }
     }
 
     modIcon.offset.set(0, 0);
@@ -1311,25 +1376,60 @@ function loadModIcon(modName:String) {
     originalIconScaleY = modIcon.scale.y;
 }
 
-function createBgScript(path:String, ?modName:String):Dynamic {
-    if (!FileSystem.exists(path)) return null;
+function preloadBgScripts() {
+    bgScriptPrograms = new StringMap();
+    for (mod in mods) {
+        if (mod == null || mod == DISABLE_MODS_ENTRY) continue;
+        var modPath = 'mods/' + mod + '/meta/bg.hxs';
+        var path = FileSystem.exists(modPath) ? modPath : DEFAULT_BG_SCRIPT_PATH;
+        try {
+            if (!FileSystem.exists(path)) continue;
+            var parser = new Parser();
+            parser.allowJSON = true;
+            parser.allowMetadata = true;
+            parser.allowTypes = true;
+            bgScriptPrograms.set(mod, {
+                path: path,
+                expr: parser.parseString(File.getContent(path), path)
+            });
+        } catch (e:Dynamic) {
+            trace('[Modlauncher] bg preload failed (' + path + '): ' + e);
+        }
+    }
+}
 
-    var parser = new Parser();
-    parser.allowJSON = true;
-    parser.allowMetadata = true;
-    parser.allowTypes = true;
+function safeLoadGraphic(sprite:FlxSprite, path:String):Bool {
+    if (sprite == null || path == null) return false;
+    try {
+        if (!FileSystem.exists(path)) return false;
+        sprite.loadGraphic(BitmapData.fromFile(path));
+        return sprite.graphic != null;
+    } catch (e:Dynamic) {
+        trace('[Modlauncher] safeLoadGraphic failed (' + path + '): ' + e);
+        return false;
+    }
+}
+
+function createBgScript(path:String, ?modName:String):Dynamic {
+    var program = modName != null ? bgScriptPrograms.get(modName) : null;
+    var scriptPath:String = program != null ? program.path : path;
+    if (scriptPath == null || (!FileSystem.exists(scriptPath) && program == null)) return null;
 
     var interp = new Interp();
-    setBgScriptGlobals(interp, path, modName);
-
-    var scriptContent = File.getContent(path);
-    var expr = parser.parseString(scriptContent, path);
+    setBgScriptGlobals(interp, scriptPath, modName);
+    var expr:Dynamic = program != null ? program.expr : null;
+    if (expr == null) {
+        var parser = new Parser();
+        parser.allowJSON = true;
+        parser.allowMetadata = true;
+        parser.allowTypes = true;
+        expr = parser.parseString(File.getContent(scriptPath), scriptPath);
+    }
 
     interp.execute(expr);
 
     return {
-        path: path,
-        parser: parser,
+        path: scriptPath,
         interp: interp,
         expr: expr
     };
@@ -1345,16 +1445,25 @@ function setBgScriptGlobals(interp:Interp, path:String, ?modName:String) {
         modBgOverlay: modBgOverlay,
         modBgAnim: modBgAnim,
         add: function(object:Dynamic) {
-            return add(object);
+            return ownAndAdd(object);
         },
         insert: function(position:Int, object:Dynamic) {
-            return insert(position, object);
+            return ownAndInsert(object, position);
         },
         insertBehindOverlay: function(object:Dynamic) {
             return insertBehindOverlay(object);
         },
         remove: function(object:Dynamic, splice:Bool) {
-            return remove(object, splice);
+            if (object == null) return null;
+            try {
+                return remove(object, splice == null ? true : splice);
+            } catch (e:Dynamic) {
+                trace('[Modlauncher] safe remove failed: ' + e);
+                return null;
+            }
+        },
+        safeLoadGraphic: function(sprite:FlxSprite, path:String):Bool {
+            return safeLoadGraphic(sprite, path);
         },
         resolveAddonFile: function(relativePath:String) {
             return resolveAddonFile(relativePath);
@@ -1423,25 +1532,25 @@ function loadBgScript(path:String, ?modName:String) {
     }
 }
 
-function hasBgScriptFunction(name:String):Bool {
-    if (currentBgScript == null || currentBgScript.interp == null) return false;
-    var value = currentBgScript.interp.variables.get(name);
+function hasBgScriptFunction(script:Dynamic, name:String):Bool {
+    if (script == null || script.interp == null) return false;
+    var value = script.interp.variables.get(name);
     return value != null && Reflect.isFunction(value);
 }
 
-function callBgScriptFunction(names:Array<String>, ?parameters:Array<Dynamic>, rethrowErrors:Bool = false):Bool {
-    if (currentBgScript == null || currentBgScript.interp == null) return false;
+function callBgScriptFunction(script:Dynamic, names:Array<String>, ?parameters:Array<Dynamic>, rethrowErrors:Bool = false):Bool {
+    if (script == null || script.interp == null) return false;
 
     if (parameters == null) parameters = [];
 
     for (name in names) {
-        var func = currentBgScript.interp.variables.get(name);
+        var func = script.interp.variables.get(name);
         if (func != null && Reflect.isFunction(func)) {
             try {
                 Reflect.callMethod(null, func, parameters);
                 return true;
             } catch (e:Dynamic) {
-                trace('[Modlauncher] bg script call failed (' + currentBgScript.path + ' -> ' + name + '): ' + e);
+                trace('[Modlauncher] bg script call failed (' + script.path + ' -> ' + name + '): ' + e);
                 if (rethrowErrors) throw e;
                 return false;
             }
@@ -1450,79 +1559,138 @@ function callBgScriptFunction(names:Array<String>, ?parameters:Array<Dynamic>, r
     return false;
 }
 
-function cleanupBgScript() {
-    if (currentBgScript != null) {
-        if (hasBgScriptFunction('destroy')) {
-            try { callBgScriptFunction(['destroy']); } catch (e:Dynamic) { trace('[Modlauncher] bg destroy error: ' + e); }
-        } else if (hasBgScriptFunction('ONDESTROY')) {
-            try { callBgScriptFunction(['ONDESTROY']); } catch (e:Dynamic) { trace('[Modlauncher] bg destroy error: ' + e); }
-        }
-        currentBgScript = null;
+// === УЛУЧШЕННАЯ АСИНХРОННАЯ ОЧИСТКА СКРИПТОВ ===
+function cleanupBgScript(?onComplete:Void->Void) {
+    if (currentBgScript == null) {
+        if (onComplete != null) onComplete();
+        return;
     }
+
+    isDestroyingBgScript = true;
+
+    var scriptToDestroy = currentBgScript;
+    currentBgScript = null;
+
+    var destroyed = false;
+
+    // Пытаемся вызвать destroy / ONDESTROY
+    switch (hasBgScriptFunction(scriptToDestroy, 'destroy')) {
+        case true:
+            destroyed = callBgScriptFunction(scriptToDestroy, ['destroy']);
+        case false:
+            switch (hasBgScriptFunction(scriptToDestroy, 'ONDESTROY')) {
+                case true: destroyed = callBgScriptFunction(scriptToDestroy, ['ONDESTROY']);
+                case false:
+            }
+    }
+
+    if (!destroyed) {
+        trace('[Modlauncher] bg script had no destroy/ONDESTROY, forcing cleanup: ' + scriptToDestroy.path);
+    }
+
+    // Очистка
+    scriptToDestroy = null;
+    isDestroyingBgScript = false;
+
+    if (onComplete != null) onComplete();
 }
 
 function loadModBg(modName:String) {
-    cleanupBgScript();
+    wantedMod = modName;
+    if (isDestroyingBgScript) return;
 
+    cleanupBgScript(function() {
+        var name = wantedMod;
+        try {
+            _loadModBgInternal(name);
+        } catch (e:Dynamic) {
+            trace('[Modlauncher] loadModBg crashed (' + name + '): ' + e);
+            currentBgScript = null;
+            try { loadModBgFallback(name); } catch (e2:Dynamic) {
+                trace('[Modlauncher] bg fallback crashed: ' + e2);
+            }
+        }
+        if (wantedMod != name)
+            loadModBg(wantedMod);
+    });
+}
+
+function ensureCurrentBg() {
+    var hasArt = (modBgOverlay != null && modBgOverlay.visible && modBgOverlay.graphic != null)
+        || (modBgAnim != null && modBgAnim.visible)
+        || currentBgScript != null;
+    if (!hasArt)
+        loadModBg(getSelectedMod());
+}
+
+function _loadModBgInternal(modName:String) {
+    clearScriptLayer();
     modBgOverlay.visible = false;
-    modBgOverlay.alpha = 1;
+    modBgOverlay.alpha = 1.0;
     clearAnimatedBgSprite(modBgAnim);
     clearAnimatedBgSprite(modBgIntroAnim);
     modBgShadow.visible = false;
     modBgShadow.alpha = 0.1;
 
-    if (modName == null) {
-        modBgOverlay.visible = true;
-        modBgOverlay.loadGraphic(Paths.image("main-bg"));
-    } else {
-        var scriptPath:String = null;
-        var customBgPath = 'mods/' + modName + '/meta/bg.hxs';
-        
-        if (FileSystem.exists(customBgPath)) {
-            scriptPath = customBgPath;
-        } else if (FileSystem.exists(DEFAULT_BG_SCRIPT_PATH)) {
-            scriptPath = DEFAULT_BG_SCRIPT_PATH;
-        }
+    switch (modName) {
+        case null:
+            modBgOverlay.visible = true;
+            modBgOverlay.makeGraphic(Std.int(middleBar.width - 40), Std.int(middleBar.height - 40), FlxColor.fromRGB(240, 240, 245));
+        default:
+            var scriptPath:String = null;
+            var customBgPath = 'mods/' + modName + '/meta/bg.hxs';
 
-        if (scriptPath != null) {
-            currentBgScript = loadBgScript(scriptPath, modName);
-            
-            if (currentBgScript != null) {
-                try {
-                    var createSucceeded = true;
-                    
-                    if (hasBgScriptFunction('create')) {
-                        createSucceeded = callBgScriptFunction(['create']);
-                    } else if (hasBgScriptFunction('ONCREATE')) {
-                        createSucceeded = callBgScriptFunction(['ONCREATE'], [modName]);
+            switch (FileSystem.exists(customBgPath)) {
+                case true:
+                    scriptPath = customBgPath;
+                case false:
+                    switch (FileSystem.exists(DEFAULT_BG_SCRIPT_PATH)) {
+                        case true: scriptPath = DEFAULT_BG_SCRIPT_PATH;
+                        case false:
                     }
-                    
-                    if (!createSucceeded) {
-                        trace('[Modlauncher] bg create phase failed, falling back to png/anim');
+            }
+
+            switch (scriptPath) {
+                case null:
+                    loadModBgFallback(modName);
+                default:
+                    var memberCount = members.length;
+                    currentBgScript = loadBgScript(scriptPath, modName);
+                    var createSucceeded = currentBgScript != null;
+
+                    switch (createSucceeded) {
+                        case true:
+                            switch (hasBgScriptFunction(currentBgScript, 'create')) {
+                                case true: createSucceeded = callBgScriptFunction(currentBgScript, ['create']);
+                                case false:
+                                    switch (hasBgScriptFunction(currentBgScript, 'ONCREATE')) {
+                                        case true: createSucceeded = callBgScriptFunction(currentBgScript, ['ONCREATE'], [modName]);
+                                        case false:
+                                    }
+                            }
+                        case false:
+                    }
+
+                    if (!createSucceeded || (members.length == memberCount && !modBgOverlay.visible && !modBgAnim.visible)) {
+                        trace('[Modlauncher] bg create produced no art, using fallback: ' + scriptPath);
                         currentBgScript = null;
                         loadModBgFallback(modName);
                     }
-                } catch(e:Dynamic) {
-                    trace('[Modlauncher] bg script error: ' + e);
-                    currentBgScript = null;
-                    loadModBgFallback(modName);
-                }
-            } else {
-                loadModBgFallback(modName);
             }
-        } else {
-            loadModBgFallback(modName);
-        }
     }
 
     var bgTarget = modBgAnim.visible ? modBgAnim : modBgOverlay;
-    setupBgSprite(bgTarget);
+    if (bgTarget != null && bgTarget.visible) {
+        setupBgSprite(bgTarget);
+    }
 
     modBgShadow.visible = true;
-    modBgShadow.setGraphicSize(bgTarget.width + 30, bgTarget.height + 40);
+    modBgShadow.setGraphicSize(Std.int(middleBar.width + 65), Std.int(middleBar.height + 70));
     modBgShadow.updateHitbox();
-    modBgShadow.x = middleBar.x - 15;
-    modBgShadow.y = middleBar.y - 20;
+    modBgShadow.x = middleBar.x - 32;
+    modBgShadow.y = middleBar.y - 35;
+    modBgShadow.alpha = 0.22;
+    pinBackgroundLayers();
 }
 
 function loadModBgFallback(modName:String) {
@@ -1531,8 +1699,7 @@ function loadModBgFallback(modName:String) {
     if (!loadedAnim) {
         var loaded = false;
         for (p in ['mods/' + modName + '/meta/bg.png', 'mods/' + modName + '/bg.png']) {
-            if (FileSystem.exists(p)) {
-                modBgOverlay.loadGraphic(BitmapData.fromFile(p));
+            if (safeLoadGraphic(modBgOverlay, p)) {
                 modBgOverlay.visible = true;
                 loaded = true;
                 break;
@@ -1540,12 +1707,16 @@ function loadModBgFallback(modName:String) {
         }
 
         if (!loaded) {
-            if (!hasIcon) {
-                modBgOverlay.loadGraphic(Paths.image("no-bg"));
-                modBgOverlay.visible = true;
-            }
+            // Если нет bg.png — используем чистый цветной прямоугольник
+            modBgOverlay.makeGraphic(
+                Std.int(middleBar.width - 40),
+                Std.int(middleBar.height - 40),
+                FlxColor.fromRGB(245, 245, 250)
+            );
+            modBgOverlay.visible = true;
         }
     }
+
 }
 
 function playEnterSound(modName:String) {
@@ -1583,30 +1754,28 @@ function playEnterSound(modName:String) {
 }
 
 function destroy() {
-    if (entryTransitionTween != null) {
-        entryTransitionTween.cancel();
-        entryTransitionTween = null;
+    if (transitionTween != null) {
+        transitionTween.cancel();
+        transitionTween = null;
     }
-    if (entryTransitionBg != null) {
-        remove(entryTransitionBg, true);
-        entryTransitionBg.destroy();
-        entryTransitionBg = null;
+    if (parentMusicTween != null) {
+        parentMusicTween.cancel();
+        parentMusicTween = null;
     }
-    if (entryTransitionCover != null) {
-        entryTransitionCover.clipRect = null;
-        remove(entryTransitionCover, true);
-        entryTransitionCover.destroy();
-        entryTransitionCover = null;
+
+    restoreFramerate();
+
+    if (subCam != null) {
+        if (FlxG.cameras.list.contains(subCam))
+            FlxG.cameras.remove(subCam);
+        subCam = null;
     }
+
     if (menuMusic != null) {
+        FlxTween.cancelTweensOf(menuMusic);
         menuMusic.stop();
         menuMusic.destroy();
         menuMusic = null;
-    }
-    if (modBgIntroAnim != null) {
-        remove(modBgIntroAnim, true);
-        modBgIntroAnim.destroy();
-        modBgIntroAnim = null;
     }
 
     if (safetyTimer != null) {
@@ -1619,9 +1788,99 @@ function destroy() {
         currentIntroScript = null;
     }
 
-    if (grid != null) {
-        grid.visible = true;
+    clearScriptLayer();
+    scrubLeakedLayers();
+    cleanupBgScript();
+    isDestroyingBgScript = false;
+}
+
+function loadAddonEntries() {
+    addons = [];
+    addonDisabled = [];
+    var root = ModsFolder.addonsPath;
+    if (root == null || !FileSystem.exists(root) || !FileSystem.isDirectory(root)) return;
+
+    for (entry in FileSystem.readDirectory(root)) {
+        var path = root + entry;
+        var valid = FileSystem.isDirectory(path) || Flags.ALLOWED_ZIP_EXTENSIONS.contains(Path.extension(entry));
+        if (!valid) continue;
+        addons.push(entry);
+        addonDisabled.push(Options.disabledAddons != null && Options.disabledAddons.contains(entry));
     }
-    
-    FlxG.camera.scroll.set();
+}
+
+function refreshAddonRows() {
+    for (row in addonRows) {
+        remove(row, true);
+        row.destroy();
+    }
+    addonRows = [];
+
+    var scale = getUiScale();
+    var rowHeight = 42 * scale;
+    var startY = FlxG.height * 0.34;
+    for (i in 0...addons.length) {
+        var displayName = Path.withoutExtension(addons[i]);
+        if (StringTools.startsWith(displayName, "[LOW]") || StringTools.startsWith(displayName, "[HIGH]"))
+            displayName = displayName.substr(displayName.indexOf("]") + 1);
+        var row = new FlxText(0, startY + i * rowHeight, FlxG.width, "", Std.int(24 * scale));
+        row.setFormat(Paths.font("jetbrains.ttf"), Std.int(24 * scale), FlxColor.BLACK, FlxTextAlign.CENTER);
+        row.scrollFactor.set();
+        addonRows.push(row);
+        add(row);
+    }
+    updateAddonRows();
+}
+
+function updateAddonRows() {
+    var scale = getUiScale();
+    var rowHeight = 42 * scale;
+    var firstVisible = Math.max(0, Math.min(addonSelection - Std.int(FlxG.height / rowHeight / 2), addons.length - Std.int(FlxG.height / rowHeight)));
+    var visibleCount = Std.int(FlxG.height / rowHeight);
+    var startY = FlxG.height * 0.34;
+
+    for (i in 0...addonRows.length) {
+        var marker = addonDisabled[i] ? "[ ]  " : "[X]  ";
+        addonRows[i].text = marker + Path.withoutExtension(addons[i]);
+        addonRows[i].alpha = i == addonSelection ? 1 : 0.58;
+        addonRows[i].visible = inAddons && i >= firstVisible && i < firstVisible + visibleCount;
+        addonRows[i].y = startY + (i - firstVisible) * rowHeight;
+    }
+}
+
+function updateAddonControls() {
+    var delta = (controls.DOWN_P ? 1 : 0) - (controls.UP_P ? 1 : 0) - FlxG.mouse.wheel;
+    if (addons.length > 0 && delta != 0) {
+        addonSelection = FlxMath.wrap(addonSelection + delta, 0, addons.length - 1);
+        CoolUtil.playMenuSFX(SCROLL, 0.7);
+        updateAddonRows();
+    }
+
+    if (addons.length == 0 || !controls.ACCEPT) return;
+    addonDisabled[addonSelection] = !addonDisabled[addonSelection];
+    updateAddonRows();
+    CoolUtil.playMenuSFX(addonDisabled[addonSelection] ? UNCHECKED : CHECKED);
+}
+
+function toggleMenuMode() {
+    inAddons = !inAddons;
+    addonTitle.visible = inAddons;
+    modIcon.visible = !inAddons;
+    modNameText.visible = !inAddons;
+    modBgOverlay.visible = !inAddons && modBgOverlay.graphic != null;
+    modBgAnim.visible = !inAddons && modBgAnim.graphic != null;
+    for (sprite in scriptLayer)
+        if (sprite != null) sprite.visible = !inAddons;
+    for (row in addonRows) {
+        row.visible = inAddons;
+    }
+    updateAddonRows();
+    CoolUtil.playMenuSFX(SCROLL, 0.7);
+}
+
+function commitAddonSelection() {
+    var disabled:Array<String> = [];
+    for (i in 0...addons.length)
+        if (addonDisabled[i]) disabled.push(addons[i]);
+    Options.disabledAddons = disabled;
 }
